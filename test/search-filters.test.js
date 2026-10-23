@@ -8,8 +8,12 @@ import {
     requireMobileDeMakeId,
 } from '../src/mobile-de-makes.js';
 import {
+    applyLocationFilter,
     assertSearchUrlFiltersPreserved,
     buildBaseSearchUrlCandidates,
+    getExactSearchFilterParameters,
+    getListingFilterMismatchReason,
+    getServerFilterMismatches,
     normalizeSearchUrl,
     withPageNumber,
 } from '../src/search-filters.js';
@@ -44,7 +48,6 @@ test('builds one exact URL from all structured filters without startUrl', () => 
         filters: {
             make: 'BMW',
             model: '10',
-            location: 'Berlin',
             year: '2020:2024',
             price: '10000:30000',
             country: 'DE',
@@ -54,12 +57,38 @@ test('builds one exact URL from all structured filters without startUrl', () => 
 
     assert.equal(parsed.hostname, 'suchen.mobile.de');
     assert.equal(parsed.searchParams.get('ms'), '3500;10;;');
-    assert.equal(parsed.searchParams.get('gn'), 'Berlin');
     assert.equal(parsed.searchParams.get('fr'), '2020:2024');
     assert.equal(parsed.searchParams.get('p'), '10000:30000');
     assert.equal(parsed.searchParams.get('cn'), 'DE');
     assert.equal(parsed.searchParams.get('userInput'), null);
     assert.equal(parsed.searchParams.get('pageNumber'), null);
+});
+
+test('applies a resolved location radius without touching other filters', () => {
+    const url = applyLocationFilter('https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B', {
+        latitude: 52.5321914,
+        longitude: 13.3845571,
+        radiusKm: 50,
+        label: '10115, Mitte, Berlin',
+    });
+    const parsed = new URL(url);
+
+    assert.equal(parsed.searchParams.get('ms'), '3500;;;');
+    assert.equal(parsed.searchParams.get('ll'), '52.532191,13.384557');
+    assert.equal(parsed.searchParams.get('rd'), '50');
+    assert.equal(parsed.searchParams.get('gn'), '10115, Mitte, Berlin');
+});
+
+test('rejects an invalid location radius', () => {
+    assert.throws(
+        () =>
+            applyLocationFilter('https://suchen.mobile.de/fahrzeuge/search.html', {
+                latitude: 52.5,
+                longitude: 13.4,
+                radiusKm: 501,
+            }),
+        /radius_km/,
+    );
 });
 
 test('converts a legacy exact text URL into the numeric make filter', () => {
@@ -83,13 +112,64 @@ test('keeps an exact make from startUrl when only model is supplied', () => {
 });
 
 test('adds only pageNumber during pagination', () => {
-    const baseUrl = 'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&gn=Berlin&cn=DE';
+    const baseUrl = 'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&ll=52.5%2C13.4&rd=50&cn=DE';
     const pageUrl = new URL(withPageNumber(baseUrl, 2));
 
     assert.equal(pageUrl.searchParams.get('ms'), '3500;;;');
-    assert.equal(pageUrl.searchParams.get('gn'), 'Berlin');
+    assert.equal(pageUrl.searchParams.get('ll'), '52.5,13.4');
+    assert.equal(pageUrl.searchParams.get('rd'), '50');
     assert.equal(pageUrl.searchParams.get('cn'), 'DE');
     assert.equal(pageUrl.searchParams.get('pageNumber'), '2');
+});
+
+test('reads the exact filter state from a URL', () => {
+    const filters = getExactSearchFilterParameters(
+        'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B10%3B%3B&ll=52.532191%2C13.384557&rd=50&fr=2020%3A2024&p=10000%3A30000&cn=DE&pageNumber=2',
+    );
+    assert.equal(filters.makeId, '3500');
+    assert.equal(filters.modelId, '10');
+    assert.equal(filters.latLong, '52.532191,13.384557');
+    assert.equal(filters.radiusKm, '50');
+    assert.equal(filters.country, 'DE');
+    assert.equal(filters.pageNumber, '2');
+});
+
+test('detects a response that ignored the requested filters', () => {
+    const problems = getServerFilterMismatches({
+        searchResults: {
+            page: 1,
+            filters: { ms: [{ make: '1900' }], location: { country: 'AT' } },
+        },
+        searchUrl:
+            'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&ll=52.532191%2C13.384557&rd=50&cn=DE',
+    });
+    assert.ok(problems.some((problem) => problem.includes('requested make 3500')));
+    assert.ok(problems.some((problem) => problem.includes('requested country DE')));
+    assert.ok(problems.some((problem) => problem.includes('location radius was not applied')));
+});
+
+test('detects a pagination response for the wrong page', () => {
+    const problems = getServerFilterMismatches({
+        searchResults: { page: 1, filters: {} },
+        searchUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?pageNumber=3',
+    });
+    assert.ok(problems.some((problem) => problem.includes('requested page 3')));
+});
+
+test('filters a listing outside the requested year and price range', () => {
+    const searchUrl = 'https://suchen.mobile.de/fahrzeuge/search.html?fr=2020%3A2024&p=10000%3A30000';
+    assert.equal(
+        getListingFilterMismatchReason({ attr: { yc: '2018' }, price: { grossAmount: 20000 } }, searchUrl),
+        'year 2018',
+    );
+    assert.equal(
+        getListingFilterMismatchReason({ attr: { yc: '2022' }, price: { grossAmount: 9000 } }, searchUrl),
+        'price 9000',
+    );
+    assert.equal(
+        getListingFilterMismatchReason({ attr: { yc: '2022' }, price: { grossAmount: 20000 } }, searchUrl),
+        undefined,
+    );
 });
 
 test('detects a redirect that drops exact filters', () => {
@@ -97,7 +177,7 @@ test('detects a redirect that drops exact filters', () => {
         () =>
             assertSearchUrlFiltersPreserved({
                 requestedUrl:
-                    'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&gn=Berlin&fr=2020%3A2024&p=10000%3A30000&cn=DE',
+                    'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&ll=52.5%2C13.4&rd=50&cn=DE',
                 actualUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?s=Car&vc=Car',
             }),
         /redirected away from the filtered search URL/,

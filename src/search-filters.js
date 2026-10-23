@@ -1,8 +1,13 @@
-import { getMobileDeMakeId, requireMobileDeMakeId } from './mobile-de-makes.js';
+import {
+    getMobileDeMakeId,
+    getMobileDeMakeName,
+    normalizeMakeLookupKey,
+    requireMobileDeMakeId,
+} from './mobile-de-makes.js';
 
 export const SEARCH_PAGE_HOST = 'suchen.mobile.de';
 
-const DEFAULT_SEARCH_URL = `https://${SEARCH_PAGE_HOST}/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car`;
+export const DEFAULT_SEARCH_URL = `https://${SEARCH_PAGE_HOST}/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car`;
 const START_URL_ALLOWED_HOST_SUFFIX = 'mobile.de';
 const SUPPORTED_COUNTRY_CODES = new Set([
     'DE',
@@ -214,7 +219,6 @@ export const normalizeSearchUrl = (rawUrl, filters = {}) => {
         applyMakeModelFilters(url, filters);
 
         const optionalFilters = [
-            ['location', 'gn', (value) => String(value).trim()],
             ['year', 'fr', normalizeYearFilter],
             ['price', 'p', normalizePriceFilter],
             ['country', 'cn', normalizeCountryCode],
@@ -264,6 +268,68 @@ export const withPageNumber = (rawUrl, pageNumber) => {
     return url.toString();
 };
 
+const getLocalizedText = (value) => {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value?.localized === 'string' && value.localized.trim()) return value.localized.trim();
+    return undefined;
+};
+
+const maybeInteger = (value) => {
+    if (typeof value === 'number') return Number.isInteger(value) ? value : undefined;
+    if (typeof value !== 'string') return undefined;
+    const number = Number(value.trim());
+    return Number.isInteger(number) ? number : undefined;
+};
+
+const maybeNumber = (value) => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value !== 'string') return undefined;
+    const number = Number(
+        value
+            .replace(/[^\d.,-]/g, '')
+            .replace(/\./g, '')
+            .replace(',', '.'),
+    );
+    return Number.isFinite(number) ? number : undefined;
+};
+
+const parseBounds = (value) => {
+    if (!value) return {};
+    const parts = String(value).split(':');
+    const [minimum, maximum] = parts.length === 2 ? parts : [parts[0], parts[0]];
+    return {
+        minimum: minimum ? Number(minimum) : undefined,
+        maximum: maximum ? Number(maximum) : undefined,
+    };
+};
+
+const formatCoordinate = (value) => String(Number(Number(value).toFixed(6)));
+
+export const applyLocationFilter = (rawUrl, { latitude, longitude, radiusKm = 50, label }) => {
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    const radius = Number(radiusKm);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        throw new Error('location requires valid latitude and longitude values.');
+    }
+    if (!Number.isFinite(radius) || radius < 1 || radius > 500) {
+        throw new Error('radius_km must be a number between 1 and 500.');
+    }
+
+    const url = new URL(rawUrl);
+    url.searchParams.set('ll', `${formatCoordinate(lat)},${formatCoordinate(lon)}`);
+    url.searchParams.set('rd', String(Math.round(radius)));
+    if (typeof label === 'string' && label.trim()) {
+        url.searchParams.set('gn', label.trim());
+    } else {
+        url.searchParams.delete('gn');
+    }
+    for (const obsolete of ['zip', 'rad', 'zipcodeRadius', 'zipr', 'asl']) {
+        url.searchParams.delete(obsolete);
+    }
+    return url.toString();
+};
+
 export const getExactSearchFilterParameters = (rawUrl) => {
     const url = new URL(rawUrl);
     const makeModel = getMakeAndModelFromSearchUrl(url);
@@ -272,26 +338,130 @@ export const getExactSearchFilterParameters = (rawUrl) => {
         makeId: makeModel.makeId,
         modelId: makeModel.modelId,
         gn: url.searchParams.get('gn') || undefined,
+        latLong: url.searchParams.get('ll') || undefined,
+        radiusKm: url.searchParams.get('rd') || undefined,
         fr: url.searchParams.get('fr') || undefined,
         price: url.searchParams.get('p') || undefined,
         country: url.searchParams.get('cn') || undefined,
+        pageNumber: url.searchParams.get('pageNumber') || undefined,
     };
+};
+
+const normalizeLatLong = (value) => {
+    if (typeof value !== 'string') return undefined;
+    const [lat, lon] = value.split(',').map((part) => Number(part.trim()));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
+    return `${lat.toFixed(4)},${lon.toFixed(4)}`;
+};
+
+export const getServerFilterMismatches = ({ searchResults, searchUrl }) => {
+    const requested = getExactSearchFilterParameters(searchUrl);
+    const problems = [];
+    const requestedPage = requested.pageNumber ? Number(requested.pageNumber) : 1;
+
+    if (Number.isFinite(searchResults?.page) && searchResults.page !== requestedPage) {
+        problems.push(`requested page ${requestedPage}, received page ${searchResults.page}`);
+    }
+
+    const filters = searchResults?.filters;
+    if (!filters || typeof filters !== 'object') return problems;
+
+    if (requested.makeId) {
+        const returnedMakes = Array.isArray(filters.ms)
+            ? filters.ms
+                  .map((entry) => String(typeof entry === 'string' ? entry : entry?.make || '').trim())
+                  .filter(Boolean)
+            : [];
+        if (!returnedMakes.length) {
+            problems.push(`requested make ${requested.makeId} was not applied`);
+        } else if (!returnedMakes.includes(String(requested.makeId))) {
+            problems.push(`requested make ${requested.makeId}, received ${returnedMakes.join('/')}`);
+        }
+    }
+
+    if (requested.country) {
+        const returnedCountry = filters.location?.country ? String(filters.location.country).toUpperCase() : undefined;
+        if (!returnedCountry) {
+            problems.push(`requested country ${requested.country} was not applied`);
+        } else if (returnedCountry !== requested.country) {
+            problems.push(`requested country ${requested.country}, received ${returnedCountry}`);
+        }
+    }
+
+    if (requested.latLong) {
+        const requestedPoint = normalizeLatLong(requested.latLong);
+        const returnedPoint = filters.location?.latLong
+            ? normalizeLatLong(String(filters.location.latLong))
+            : undefined;
+        if (!returnedPoint) {
+            problems.push('requested location radius was not applied');
+        } else if (requestedPoint && requestedPoint !== returnedPoint) {
+            problems.push(`requested radius center ${requestedPoint}, received ${returnedPoint}`);
+        }
+    }
+
+    return problems;
+};
+
+export const getListingFilterMismatchReason = (item, searchUrl) => {
+    const requested = getExactSearchFilterParameters(searchUrl);
+    if (!item || typeof item !== 'object') return 'empty item';
+
+    if (requested.makeId) {
+        const expectedMake = getMobileDeMakeName(requested.makeId);
+        const observedMake = getLocalizedText(item.make);
+        if (
+            expectedMake &&
+            observedMake &&
+            normalizeMakeLookupKey(observedMake) !== normalizeMakeLookupKey(expectedMake)
+        ) {
+            return `make ${observedMake}`;
+        }
+    }
+
+    if (requested.country && typeof item.attr?.cn === 'string') {
+        if (item.attr.cn.trim().toUpperCase() !== requested.country) return `country ${item.attr.cn}`;
+    }
+
+    if (requested.fr) {
+        const bounds = parseBounds(requested.fr);
+        const year =
+            maybeInteger(item.attr?.yc) ??
+            maybeInteger(
+                String(item.attr?.fr || '')
+                    .split('/')
+                    .at(-1),
+            );
+        if (year !== undefined) {
+            if (bounds.minimum !== undefined && year < bounds.minimum) return `year ${year}`;
+            if (bounds.maximum !== undefined && year > bounds.maximum) return `year ${year}`;
+        }
+    }
+
+    if (requested.price) {
+        const bounds = parseBounds(requested.price);
+        const price = maybeNumber(item.price?.grossAmount ?? item.price?.grs?.amount);
+        if (price !== undefined) {
+            if (bounds.minimum !== undefined && price < bounds.minimum) return `price ${price}`;
+            if (bounds.maximum !== undefined && price > bounds.maximum) return `price ${price}`;
+        }
+    }
+
+    return undefined;
 };
 
 export const assertSearchUrlFiltersPreserved = ({ requestedUrl, actualUrl }) => {
     const requested = getExactSearchFilterParameters(requestedUrl);
     const actual = getExactSearchFilterParameters(actualUrl);
-    const requestedPage = new URL(requestedUrl).searchParams.get('pageNumber');
-    const actualPage = new URL(actualUrl).searchParams.get('pageNumber');
     const mismatches = [];
 
-    for (const parameter of ['ms', 'gn', 'fr', 'price', 'country']) {
+    for (const parameter of ['ms', 'latLong', 'radiusKm', 'fr', 'price', 'country']) {
         if (requested[parameter] !== undefined && requested[parameter] !== actual[parameter]) {
             mismatches.push(`${parameter}=${requested[parameter]} (actual: ${actual[parameter] || 'missing'})`);
         }
     }
-    if (requestedPage && requestedPage !== '1' && requestedPage !== actualPage) {
-        mismatches.push(`pageNumber=${requestedPage} (actual: ${actualPage || 'missing'})`);
+    if (requested.pageNumber && requested.pageNumber !== '1' && requested.pageNumber !== actual.pageNumber) {
+        mismatches.push(`pageNumber=${requested.pageNumber} (actual: ${actual.pageNumber || 'missing'})`);
     }
 
     if (mismatches.length) {

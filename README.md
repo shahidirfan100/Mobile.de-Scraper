@@ -1,221 +1,306 @@
 ## What does Mobile.de Vehicle Scraper do?
 
-Mobile.de Vehicle Scraper is a Mobile.de scraper that collects public vehicle listings from a Mobile.de search results URL or structured vehicle filters. Paste a complete filtered search URL into `startUrl`, or provide filters such as make and country, choose the number of listings and pages to process, and receive structured records with vehicle specifications, prices, seller details, images, financing information, locations, and direct listing URLs.
+Mobile.de Vehicle Scraper collects public vehicle listings from a Mobile.de search results URL or from structured filters such as make, model, year, price, country, and location radius. Paste a filtered search URL or set the filters in the actor, choose how many listings and pages to collect, and receive structured records with vehicle specifications, prices, seller details, images, financing data, and direct listing URLs.
 
-Use the dataset for automotive market research, price comparison, dealer inventory monitoring, vehicle sourcing, lead generation, and recurring market snapshots. The filters saved in your Mobile.de search URL, plus any structured options supplied to the actor, are written into the request before listings are fetched.
+Use the dataset for automotive market research, price comparison, dealer inventory monitoring, vehicle sourcing, lead generation, and recurring market snapshots. You can also enable full listing details to add the seller description, equipment list, complete image gallery, dealer address, and map coordinates.
 
 ## Why use Mobile.de Vehicle Scraper?
 
-- **Search URL workflow** - Build the exact search on Mobile.de, copy the results URL, and run it without recreating a long list of marketplace filters.
-- **Vehicle market data** - Collect make, model, price, registration, mileage, power, fuel type, transmission, body type, emissions, dimensions, and other published specifications.
-- **Seller and location information** - Capture dealer or private-seller labels, seller names, ratings, phone numbers when published, city, postal code, and country code.
+- **Search URL workflow** - Build the exact search on Mobile.de, copy the results URL, and run it without recreating every filter.
+- **Structured filters** - Build a search from make, model, year, price, country, city, postal code, or coordinates when you do not have a URL.
+- **Vehicle market data** - Collect make, model, price, registration, mileage, power, fuel type, transmission, body type, emissions, weight, and other published specifications.
+- **Seller and location information** - Capture dealer or private-seller labels, seller names, ratings, phone numbers when published, city, postal code, country, address, and coordinates.
 - **Inventory monitoring** - Schedule repeat runs and compare prices, mileage, seller information, and available listings over time.
-- **Clean records** - Duplicate listings are removed, and fields that Mobile.de does not publish are omitted from the corresponding record.
-- **Automation-ready exports** - Download JSON, CSV, Excel, or XML files, or connect the dataset to the Apify API, webhooks, Google Sheets, Airtable, Make, or Zapier.
+- **Clean records** - Duplicate listings are removed, filter mismatches are skipped, and fields that Mobile.de does not publish are omitted from the record.
+- **Recovery on blocked pages** - The actor retries a blocked page with a fresh session and an alternate request profile, then stops safely instead of returning incorrect data.
 
 ## What data can you extract from Mobile.de?
 
 Each dataset item represents one vehicle listing. The actor keeps a field when Mobile.de provides a usable value.
 
-| Field                        | Type    | Description                                        |
-| ---------------------------- | ------- | -------------------------------------------------- |
-| `listing_id`                 | Number  | Unique Mobile.de listing identifier.               |
-| `title`                      | String  | Full vehicle listing title.                        |
-| `make`                       | String  | Vehicle manufacturer.                              |
-| `model`                      | String  | Vehicle model.                                     |
-| `category`                   | String  | Vehicle category or body-style label.              |
-| `vehicle_type`               | String  | Listing placement or result type when provided.    |
-| `url`                        | String  | Canonical Mobile.de detail page URL.               |
-| `price_eur`                  | Number  | Gross listing price as a number.                   |
-| `price_currency`             | String  | Currency reported by the listing.                  |
-| `first_registration`         | String  | First-registration value, such as `01/2019`.       |
-| `registration_year`          | Number  | Parsed registration year.                          |
-| `mileage_km`                 | Number  | Mileage in kilometres.                             |
-| `power_kw`                   | Number  | Engine power in kilowatts.                         |
-| `power_ps`                   | Number  | Engine power in PS.                                |
-| `displacement_ccm`           | Number  | Engine displacement in cubic centimetres.          |
-| `fuel_type`                  | String  | Fuel type.                                         |
-| `transmission`               | String  | Transmission type.                                 |
-| `body_type_code`             | String  | Mobile.de body-type classification.                |
-| `condition_label`            | String  | Condition or subcategory label.                    |
-| `color`                      | String  | Exterior colour.                                   |
-| `doors`                      | String  | Door configuration.                                |
-| `seats_count`                | Number  | Number of seats.                                   |
-| `inspection_valid_until`     | String  | Inspection status or validity.                     |
-| `euro_emission_class`        | String  | Euro emission class.                               |
-| `co2_class`                  | String  | CO₂ efficiency class.                              |
-| `fuel_consumption_l_100km`   | Number  | Combined fuel consumption.                         |
-| `co2_emission_g_km`          | Number  | CO₂ emissions per kilometre.                       |
-| `vehicle_weight_kg`          | Number  | Vehicle weight in kilograms.                       |
-| `city`                       | String  | Listing location city.                             |
-| `postal_code`                | String  | Listing postal code.                               |
-| `country_code`               | String  | Listing country code.                              |
-| `seller_id`                  | Number  | Seller identifier when published.                  |
-| `seller_name`                | String  | Seller or dealer display name.                     |
-| `seller_type`                | String  | Seller category, such as dealer or private seller. |
-| `seller_phone`               | String  | Seller phone number when published.                |
-| `seller_rating_score`        | Number  | Seller rating score.                               |
-| `seller_rating_count`        | Number  | Number of seller ratings.                          |
-| `image_url`                  | String  | Primary listing image URL.                         |
-| `image_urls`                 | Array   | Collected image URLs for the listing.              |
-| `collected_images_count`     | Number  | Number of image URLs collected.                    |
-| `images_count`               | Number  | Image count announced for the listing.             |
-| `has_video`                  | Boolean | Whether a video is available.                      |
-| `has_electric_engine`        | Boolean | Whether the listing has an electric engine.        |
-| `is_eye_catcher`             | Boolean | Whether the listing is highlighted.                |
-| `financing_monthly_eur`      | Number  | Monthly financing instalment when available.       |
-| `financing_term_months`      | Number  | Financing term in months.                          |
-| `financing_down_payment_eur` | Number  | Financing down payment.                            |
-| `search_id`                  | String  | Search-result batch identifier.                    |
-| `page_number`                | Number  | Result page where the listing was found.           |
-| `fetched_at`                 | String  | UTC timestamp for the collected record.            |
+| Field                               | Type    | Description                                                 |
+| ----------------------------------- | ------- | ----------------------------------------------------------- |
+| `listing_id`                        | Number  | Unique Mobile.de listing identifier.                        |
+| `title`                             | String  | Full vehicle listing title.                                 |
+| `make`                              | String  | Vehicle manufacturer.                                       |
+| `model`                             | String  | Vehicle model.                                              |
+| `category`                          | String  | Vehicle category or body-style label.                       |
+| `vehicle_type`                      | String  | Listing placement such as top ad or standard ad.            |
+| `segment`                           | String  | Vehicle segment.                                            |
+| `vehicle_class`                     | String  | Mobile.de vehicle class.                                    |
+| `url`                               | String  | Canonical Mobile.de detail page URL.                        |
+| `price_eur`                         | Number  | Gross listing price as a number.                            |
+| `price_currency`                    | String  | Currency reported by the listing.                           |
+| `price_label`                       | String  | Formatted price as shown on Mobile.de.                      |
+| `price_net_eur`                     | Number  | Net price when published.                                   |
+| `price_vat`                         | String  | VAT label when published.                                   |
+| `first_registration`                | String  | First-registration value such as `12/2023`.                 |
+| `registration_year`                 | Number  | Parsed registration year.                                   |
+| `mileage_km`                        | Number  | Mileage in kilometres.                                      |
+| `power_kw`                          | Number  | Engine power in kilowatts.                                  |
+| `power_ps`                          | Number  | Engine power in PS.                                         |
+| `displacement_ccm`                  | Number  | Engine displacement in cubic centimetres.                   |
+| `fuel_type`                         | String  | Fuel type.                                                  |
+| `transmission`                      | String  | Transmission type.                                          |
+| `body_type_code`                    | String  | Mobile.de body-type classification.                         |
+| `color`                             | String  | Exterior colour.                                            |
+| `doors`                             | String  | Door configuration.                                         |
+| `seats_count`                       | Number  | Number of seats.                                            |
+| `inspection_valid_until`            | String  | Inspection validity when published.                         |
+| `euro_emission_class`               | String  | Euro emission class.                                        |
+| `fuel_consumption_l_100km`          | Number  | Combined fuel consumption when published.                   |
+| `co2_emission_g_km`                 | Number  | CO2 emissions per kilometre when published.                 |
+| `vehicle_weight_kg`                 | Number  | Vehicle weight in kilograms.                                |
+| `german_version`                    | String  | German-market version label when published.                 |
+| `city`                              | String  | Listing location city.                                      |
+| `postal_code`                       | String  | Listing postal code.                                        |
+| `country_code`                      | String  | Listing country code.                                       |
+| `seller_id`                         | Number  | Seller identifier when published.                           |
+| `seller_name`                       | String  | Seller or dealer display name.                              |
+| `seller_type`                       | String  | Seller category such as dealer or private seller.           |
+| `seller_type_label`                 | String  | Translated seller category when published.                  |
+| `seller_phone`                      | String  | Seller phone number when published.                         |
+| `seller_rating_score`               | Number  | Seller rating score.                                        |
+| `seller_rating_count`               | Number  | Number of seller ratings.                                   |
+| `seller_review_count`               | Number  | Total review count when published.                          |
+| `seller_country`                    | String  | Seller country code.                                        |
+| `seller_logo_url`                   | String  | Dealer logo URL.                                            |
+| `seller_address`                    | String  | Dealer address when published.                              |
+| `seller_latitude`                   | Number  | Dealer latitude when published.                             |
+| `seller_longitude`                  | Number  | Dealer longitude when published.                            |
+| `seller_homepage`                   | String  | Dealer homepage when published.                             |
+| `seller_badge`                      | String  | Dealer or vehicle seal name.                                |
+| `seller_badge_benefits`             | Array   | Benefits listed with the dealer seal.                       |
+| `image_url`                         | String  | Primary listing image URL.                                  |
+| `image_urls`                        | Array   | Unique listing image URLs.                                  |
+| `collected_images_count`            | Number  | Number of unique image URLs collected.                      |
+| `images_count`                      | Number  | Image count announced by Mobile.de.                         |
+| `has_video`                         | Boolean | Whether a video is available.                               |
+| `has_electric_engine`               | Boolean | Whether the listing has an electric engine.                 |
+| `is_eye_catcher`                    | Boolean | Whether the listing is highlighted.                         |
+| `is_new`                            | Boolean | Whether the listing is marked as new.                       |
+| `three_sixty`                       | Boolean | Whether a 360-degree view is available.                     |
+| `highlights`                        | Array   | Listing highlights when published.                          |
+| `badges`                            | Array   | Listing badges when published.                              |
+| `delivery_option`                   | String  | Delivery option when published.                             |
+| `delivery_radius_km`                | String  | National delivery radius when published.                    |
+| `delivery_fee_eur`                  | Number  | National delivery fee when published.                       |
+| `price_rating`                      | String  | Mobile.de price rating code.                                |
+| `price_rating_label`                | String  | Price rating label such as good price.                      |
+| `price_rating_offset_eur`           | Number  | Price difference used by the rating.                        |
+| `kba_hsn`                           | String  | German KBA manufacturer key.                                |
+| `kba_tsn`                           | String  | German KBA type key.                                        |
+| `leasing_rate_eur`                  | Number  | Leasing rate when published.                                |
+| `is_financing_available`            | Boolean | Whether financing is offered.                               |
+| `financing_monthly_eur`             | Number  | Monthly financing instalment.                               |
+| `financing_term_months`             | Number  | Financing term in months.                                   |
+| `financing_down_payment_eur`        | Number  | Financing down payment.                                     |
+| `financing_bank`                    | String  | Financing bank.                                             |
+| `financing_interest_rate_effective` | Number  | Effective annual interest rate.                             |
+| `financing_total_amount_eur`        | Number  | Total financing amount.                                     |
+| `financing_final_installment_eur`   | Number  | Final instalment amount.                                    |
+| `checkout_url`                      | String  | Mobile.de checkout link when published.                     |
+| `description`                       | String  | Seller description as plain text. Requires `fetch_details`. |
+| `features`                          | Array   | Equipment features. Requires `fetch_details`.               |
+| `detail_attributes`                 | Object  | Labeled vehicle attributes. Requires `fetch_details`.       |
+| `detail_fetched`                    | Boolean | Whether full listing details were merged.                   |
+| `search_id`                         | String  | Search-result batch identifier.                             |
+| `page_number`                       | Number  | Result page where the listing was found.                    |
+| `fetched_at`                        | String  | UTC timestamp for the collected record.                     |
 
-## How to scrape Mobile.de data
+## How to use Mobile.de Vehicle Scraper
 
-1. Open Mobile.de and create a search with the filters you need, or use the structured filter fields below.
-2. Optionally copy a public Mobile.de search results URL into `startUrl`. If omitted, the actor starts from the canonical Mobile.de vehicle search page.
-3. Fill in `location`, `make`, `model`, `year`, `price`, and `country` when you want the actor to build the filtered URL.
-4. Set `results_wanted` and `max_pages` for the size of the collection.
-5. Run the Actor and review the dataset preview.
+1. Open the actor on Apify Store.
+2. Paste a public Mobile.de search results URL into `startUrl`, or leave the default URL and set filters.
+3. Set `results_wanted` and `max_pages` for the size of the collection.
+4. Enable `fetch_details` only when you need descriptions, equipment, dealer addresses, and full galleries.
+5. Run the actor and review the dataset preview.
 6. Download the results or connect the dataset to your workflow.
 
-The actor accepts Mobile.de hosts such as `suchen.mobile.de`, `www.mobile.de`, and `m.mobile.de`, then normalizes the request to the canonical `suchen.mobile.de` search page. If `startUrl` is omitted, it starts from the canonical vehicle search page and builds one filtered search URL before the first request, including location, make, model, year, price, and country options. Make names are matched case-insensitively, accents and punctuation are normalized, and every current make exposed by Mobile.de's selector is converted to its numeric `ms` ID before fetching. For example, BMW becomes `ms=3500;;;`, Ford `ms=9000;;;`, Audi `ms=1900;;;`, Mercedes-Benz `ms=17200;;;`, Volkswagen `ms=25200;;;`, and Toyota `ms=24100;;;`. Numeric make and model IDs remain supported. Unknown text makes are rejected instead of becoming a broad text search. The same filtered URL is reused for pagination, with only `pageNumber` changing; the actor does not fetch broad pages and filter listings afterward. The structured result payload is read from each filtered search page while the same residential proxy session is reused across successful pages. If a page returns a challenge instead of structured results, the actor starts a fresh session, retries that page, and stops safely if it still cannot be fetched. The local `INPUT.json` file only provides a development fallback.
+The actor accepts Mobile.de hosts such as `suchen.mobile.de`, `www.mobile.de`, and `m.mobile.de`, then normalizes the request to the canonical `suchen.mobile.de` search page. Filters already in `startUrl` are preserved unless you provide the matching input. Make names are matched case-insensitively, accents and punctuation are normalized, and every current make exposed by Mobile.de is converted to its numeric filter value. For example, BMW becomes `3500`, Ford `9000`, Audi `1900`, Mercedes-Benz `17200`, Volkswagen `25200`, and Toyota `24100`. Numeric make and model IDs remain supported. Unknown text makes are rejected instead of becoming a broad text search.
+
+Location input is converted to a radius search around the resolved city or postal code. You can also provide `latitude` and `longitude` directly to skip geocoding. The actor confirms that Mobile.de applied the requested make, country, location radius, and page number before it saves records. If a page ignores a filter or returns the wrong page, the actor retries with another request profile and fails clearly if the problem continues.
 
 ## Input Parameters
 
-| Parameter            | Type    | Required | Default                                          | Description                                                                                                                                                                                                                                      |
-| -------------------- | ------- | -------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `startUrl`           | String  | No       | Canonical vehicle search page                    | Optional public Mobile.de search results URL. Existing URL filters are preserved unless the corresponding option below is provided. If omitted, the actor builds the URL from the structured filters.                                            |
-| `location`           | String  | No       | -                                                | City or postal code, such as `Berlin` or `10115`. Uses Mobile.de's `gn` location filter.                                                                                                                                                         |
-| `make`               | String  | No       | `BMW` in the QA prefill                          | Any current Mobile.de make name or its numeric ID. Names are normalized and converted to exact `ms` filters; for example, BMW is `3500`, Ford is `9000`, Audi is `1900`, Mercedes-Benz is `17200`, Volkswagen is `25200`, and Toyota is `24100`. |
-| `model`              | String  | No       | -                                                | Numeric Mobile.de model ID used with a numeric make ID, such as `10` for BMW 320.                                                                                                                                                                |
-| `year`               | String  | No       | -                                                | First-registration year or range: `2020`, `2020:2024`, `:2024`, or `2020:`.                                                                                                                                                                      |
-| `price`              | String  | No       | -                                                | Gross price in EUR or range: `10000`, `10000:30000`, `:30000`, or `10000:`.                                                                                                                                                                      |
-| `country`            | String  | No       | `DE` in the QA prefill                           | Seller country ISO code from Mobile.de's supported country selector (`DE` means Germany), such as `DE`, `AT`, `FR`, `GB`, or `US`.                                                                                                               |
-| `results_wanted`     | Integer | No       | `20`                                             | Maximum number of listings to save. Accepted values range from `1` to `2000`.                                                                                                                                                                    |
-| `max_pages`          | Integer | No       | `50`                                             | Maximum number of result pages to process. Accepted values range from `1` to `50`; the actor may raise a smaller value when more pages are needed for the requested result count.                                                                |
-| `proxyConfiguration` | Object  | No       | Apify Residential Proxy in Germany on Apify runs | Optional proxy settings. A Germany residential configuration is recommended for larger or repeated collections.                                                                                                                                  |
+| Parameter            | Type    | Required | Default                   | Description                                                                                                                                                 |
+| -------------------- | ------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startUrl`           | String  | No       | Canonical car search page | Public Mobile.de search results URL. Filters already in the URL are preserved unless overridden.                                                            |
+| `location`           | String  | No       | -                         | German city or postal code such as `Berlin` or `10115`. Converted to a radius search.                                                                       |
+| `latitude`           | Number  | No       | -                         | Latitude for a radius search. Provide it with `longitude`. Overrides `location`.                                                                            |
+| `longitude`          | Number  | No       | -                         | Longitude for a radius search. Provide it with `latitude`. Overrides `location`.                                                                            |
+| `radius_km`          | Integer | No       | `50`                      | Radius around the resolved location. Accepted range is 1 to 500.                                                                                            |
+| `make`               | String  | No       | -                         | Mobile.de make name or numeric ID. Names are converted to exact filters.                                                                                    |
+| `model`              | String  | No       | -                         | Numeric Mobile.de model ID used with a make ID.                                                                                                             |
+| `year`               | String  | No       | -                         | First-registration year or range: `2020`, `2020:2024`, `:2024`, or `2020:`.                                                                                 |
+| `price`              | String  | No       | -                         | Gross price in EUR or range: `10000`, `10000:30000`, `:30000`, or `10000:`.                                                                                 |
+| `country`            | String  | No       | -                         | Seller country ISO code from Mobile.de's selector, such as `DE`, `AT`, `FR`, `GB`, or `US`.                                                                 |
+| `results_wanted`     | Integer | No       | `20`                      | Maximum number of listings to save. Accepted range is 1 to 2000.                                                                                            |
+| `max_pages`          | Integer | No       | `50`                      | Maximum result pages to scan. Accepted range is 1 to 50. The actor may raise a smaller value when more pages are needed for the requested result count.     |
+| `fetch_details`      | Boolean | No       | `false`                   | Add description, features, detail attributes, full gallery, dealer address, and coordinates. Makes one extra request per listing.                           |
+| `proxyConfiguration` | Object  | No       | No proxy                  | Optional proxy settings. Tested runs work without a proxy. Enable a residential proxy if Mobile.de challenges your IP during large or repeated collections. |
 
-The `country` selector supports all country codes currently exposed by Mobile.de: `DE`, `EG`, `AL`, `AD`, `ET`, `BE`, `BA`, `BR`, `BG`, `DK`, `EE`, `FO`, `FI`, `FR`, `GR`, `GB`, `IE`, `IS`, `IL`, `IT`, `JP`, `JO`, `CA`, `HR`, `KW`, `LV`, `LB`, `LI`, `LT`, `LU`, `MT`, `MA`, `MK`, `MX`, `MD`, `MC`, `ME`, `NZ`, `NL`, `NG`, `NO`, `OM`, `AT`, `PL`, `PT`, `RO`, `RU`, `SM`, `SA`, `SE`, `CH`, `RS`, `SK`, `SI`, `ES`, `ZA`, `KR`, `TW`, `CZ`, `TN`, `TR`, `UA`, `HU`, `US`, `AE`, `BY`, and `CY`.
+The `country` selector supports the codes Mobile.de exposes: `DE`, `EG`, `AL`, `AD`, `ET`, `BE`, `BA`, `BR`, `BG`, `DK`, `EE`, `FO`, `FI`, `FR`, `GR`, `GB`, `IE`, `IS`, `IL`, `IT`, `JP`, `JO`, `CA`, `HR`, `KW`, `LV`, `LB`, `LI`, `LT`, `LU`, `MT`, `MA`, `MK`, `MX`, `MD`, `MC`, `ME`, `NZ`, `NL`, `NG`, `NO`, `OM`, `AT`, `PL`, `PT`, `RO`, `RU`, `SM`, `SA`, `SE`, `CH`, `RS`, `SK`, `SI`, `ES`, `ZA`, `KR`, `TW`, `CZ`, `TN`, `TR`, `UA`, `HU`, `US`, `AE`, `BY`, and `CY`.
 
 ## Usage Examples
 
-### Filtered BMW listing collection
+### Collect BMW listings in Germany
 
-Collect BMW 320 listings near Berlin, from selected registration years and price range, using Mobile.de's exact make/model IDs.
+Use a make and country filter without a search URL.
 
 ```json
 {
-    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car",
+    "make": "BMW",
+    "country": "DE",
+    "results_wanted": 100,
+    "max_pages": 5
+}
+```
+
+### Search around Berlin with year and price filters
+
+The location text is converted to a 50 km radius search around Berlin.
+
+```json
+{
     "location": "Berlin",
-    "make": "3500",
-    "model": "10",
+    "radius_km": 50,
+    "make": "Volkswagen",
     "year": "2020:2024",
     "price": "10000:30000",
     "country": "DE",
-    "results_wanted": 20,
+    "results_wanted": 60,
     "max_pages": 3
 }
 ```
 
-For exact results, use a make name or numeric ID; both produce the same exact filter. For example, `"make": "BMW"` and `"make": "3500"` produce `ms=3500;;;`, while `"make": "Mercedes Benz"` produces `ms=17200;;;`. For an exact BMW 320 search, use `"make": "BMW"` and `"model": "10"`. Mobile.de's exact model selector uses numeric IDs, while make names are resolved automatically from the current make catalog.
+### Collect full details for a small set
 
-### Larger multi-page collection
-
-Increase both limits when building a larger inventory dataset from the same saved search.
+Full details add one request per listing, so start with a small result count.
 
 ```json
 {
-    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?dam=false&isSearchRequest=true&ms=3500%3B%3B%3B&ref=homeAISearch&s=Car&vc=Car",
-    "results_wanted": 100,
-    "max_pages": 10,
-    "proxyConfiguration": {
-        "useApifyProxy": true,
-        "apifyProxyGroups": ["RESIDENTIAL"],
-        "apifyProxyCountry": "DE"
-    }
+    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car&ms=3500%3B%3B%3B&cn=DE",
+    "results_wanted": 20,
+    "max_pages": 1,
+    "fetch_details": true
 }
 ```
 
-### Scheduled inventory monitoring
+### Use explicit coordinates
 
-Create the model, price, mileage, and location filters on Mobile.de first, then use the resulting saved-search URL for a recurring monitoring run.
+Provide coordinates when you already know the search center.
 
 ```json
 {
-    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?dam=false&isSearchRequest=true&ms=3500%3B20%3B%3B&ref=srp&s=Car&vc=Car",
-    "results_wanted": 200,
-    "max_pages": 10,
-    "proxyConfiguration": {
-        "useApifyProxy": true,
-        "apifyProxyGroups": ["RESIDENTIAL"],
-        "apifyProxyCountry": "DE"
-    }
+    "latitude": 52.532191,
+    "longitude": 13.384557,
+    "radius_km": 25,
+    "make": "Audi",
+    "results_wanted": 40,
+    "max_pages": 2
 }
 ```
 
 ## Sample Output
 
-The following example shows one representative dataset item. Fields that are not published for a particular listing are omitted from that item.
+The example shows one record with full details enabled. Fields that are not published for a listing are omitted from that record.
 
 ```json
 {
-    "listing_id": 449843092,
-    "title": "BMW M850 8 Coupe M850 i xDrive",
+    "listing_id": 459169843,
+    "title": "BMW X1 xDrive25e AHK Kamera Pano.Dach LED",
     "make": "BMW",
-    "model": "M850",
-    "category": "Sportwagen/Coupe",
+    "model": "X1",
+    "category": "SUV/Geländewagen/Pickup",
     "vehicle_type": "topAd",
-    "url": "https://suchen.mobile.de/fahrzeuge/details.html?id=449843092",
-    "price_eur": 63611,
+    "segment": "Car",
+    "vehicle_class": "Car",
+    "url": "https://suchen.mobile.de/auto-inserat/bmw-x1-xdrive25e-ahk-kamera-pano-dach-led-dresden/459169843.html",
+    "price_eur": 34900,
     "price_currency": "EUR",
-    "first_registration": "01/2019",
-    "registration_year": 2019,
-    "mileage_km": 57211,
-    "power_kw": 390,
-    "power_ps": 530,
-    "displacement_ccm": 4395,
-    "fuel_type": "Benzin",
+    "price_label": "34.900 €",
+    "first_registration": "12/2023",
+    "registration_year": 2023,
+    "mileage_km": 3193,
+    "power_kw": 100,
+    "power_ps": 136,
+    "displacement_ccm": 1499,
+    "fuel_type": "Hybrid (Benzin/Elektro)",
     "transmission": "Automatik",
-    "body_type_code": "COUPE",
-    "seller_name": "BMW AG Niederlassung Saar-Pfalz",
-    "seller_type": "DEALER",
-    "seller_rating_score": 4.8,
-    "seller_rating_count": 126,
-    "city": "Kirkel",
-    "postal_code": "66459",
+    "body_type_code": "OffRoad",
+    "color": "Silber",
+    "doors": "4/5",
+    "seats_count": 5,
+    "inspection_valid_until": "12/2026",
+    "euro_emission_class": "Euro6",
+    "vehicle_weight_kg": 1650,
+    "german_version": "Deutsche Ausführung",
+    "city": "Dresden",
+    "postal_code": "01219",
     "country_code": "DE",
-    "image_url": "https://img.classistatic.de/api/v1/mo-prod/images/a1/a1111111-1111-1111-1111-111111111111?rule=mo-1024",
+    "seller_id": 452726,
+    "seller_name": "BMW Niederlassung Dresden",
+    "seller_type": "DEALER",
+    "seller_type_label": "Händler",
+    "seller_phone": "+49 351 84192724",
+    "seller_rating_score": 4.8,
+    "seller_rating_count": 9,
+    "seller_review_count": 197,
+    "seller_country": "DE",
+    "seller_address": "Dohnaer Strasse 99 - 101, DE-01219 Dresden",
+    "seller_latitude": 51.02,
+    "seller_longitude": 13.77,
+    "seller_homepage": "https://home.mobile.de/BMW-DRESDEN",
+    "seller_badge": "BMW Premium Selection",
+    "seller_badge_benefits": ["24 Monate Garantie", "360° Fahrzeugcheck"],
+    "image_url": "https://img.classistatic.de/api/v1/mo-prod/images/53/53e47534-2ae0-42cd-b761-a5464050ce9d?rule=mo-1024",
     "image_urls": [
-        "https://img.classistatic.de/api/v1/mo-prod/images/a1/a1111111-1111-1111-1111-111111111111?rule=mo-1024",
-        "https://img.classistatic.de/api/v1/mo-prod/images/b2/b2222222-2222-2222-2222-222222222222?rule=mo-200",
-        "https://img.classistatic.de/api/v1/mo-prod/images/c3/c3333333-3333-3333-3333-333333333333?rule=mo-200",
-        "https://img.classistatic.de/api/v1/mo-prod/images/d4/d4444444-4444-4444-4444-444444444444?rule=mo-200"
+        "https://img.classistatic.de/api/v1/mo-prod/images/53/53e47534-2ae0-42cd-b761-a5464050ce9d?rule=mo-1024",
+        "https://img.classistatic.de/api/v1/mo-prod/images/99/99a11111-2222-3333-4444-555555555555?rule=mo-1024"
     ],
-    "collected_images_count": 4,
-    "images_count": 15,
+    "collected_images_count": 20,
+    "images_count": 20,
     "has_video": false,
-    "has_electric_engine": false,
+    "has_electric_engine": true,
     "is_eye_catcher": false,
-    "financing_monthly_eur": 799,
-    "financing_term_months": 48,
-    "financing_down_payment_eur": 12722,
-    "search_id": "740cb811-df7f-3499-033d-96e4b7f79fb7",
+    "is_new": false,
+    "price_rating": "GOOD_PRICE",
+    "price_rating_label": "Guter Preis",
+    "price_rating_offset_eur": 84,
+    "kba_hsn": "0005",
+    "kba_tsn": "DJF",
+    "is_financing_available": true,
+    "financing_monthly_eur": 370,
+    "financing_term_months": 60,
+    "financing_down_payment_eur": 6980,
+    "financing_bank": "Openbank Deutschland AG",
+    "financing_interest_rate_effective": 5.55,
+    "financing_total_amount_eur": 33347.22,
+    "financing_final_installment_eur": 11517,
+    "description": "Antrieb, Fahrwerk\nAllrad\nSteptronic Getriebe mit Doppelkupplung",
+    "features": ["ABS", "Alloy wheels", "Central locking", "DAB radio"],
+    "detail_attributes": {
+        "Vehicle condition": "Used vehicle",
+        "Mileage": "3,193 km",
+        "Origin": "German edition"
+    },
+    "detail_fetched": true,
+    "search_id": "47b05c61-a666-9012-724c-740666a31f7f",
     "page_number": 1,
-    "fetched_at": "2026-03-17T11:10:21.000Z"
+    "fetched_at": "2026-10-23T10:52:20.609Z"
 }
 ```
 
 ## Tips for Best Results
 
-- **Use a complete search URL** - Apply all important filters on Mobile.de before copying the results URL.
+- **Use a complete search URL** - Apply the important filters on Mobile.de before copying the results URL.
 - **Start with a small run** - Test 20 listings and a few pages before increasing the collection size.
-- **Preserve the URL** - Keep the same language, category, and filter parameters when comparing scheduled runs.
-- **Use direct filter options** - Omit an option to keep its URL value, or provide `location`, `make`, `model`, `year`, `price`, or `country` to override that filter.
-- **Use residential proxy settings** - Germany residential sessions are recommended for larger collections and repeated monitoring.
+- **Use a location radius** - `location` and `radius_km` find cars around a city or postal code. Use coordinates when you need an exact center.
+- **Enable details selectively** - `fetch_details` adds the description, equipment, dealer address, and full gallery, but it makes one extra request per listing.
 - **Match the limits to the goal** - `results_wanted` controls saved records, while `max_pages` controls how far the search is traversed.
-- **Review source availability** - Seller phones, ratings, financing values, technical fields, and search-page preview images vary by listing. `images_count` is Mobile.de's announced total; `collected_images_count` is the number exposed in the search response.
-- **Report changes** - Public marketplace pages can change. Use the Actor Issues tab when a field that was previously available stops appearing.
+- **Review source availability** - Seller phones, ratings, financing values, technical fields, and images vary by listing. `images_count` is Mobile.de's announced total. `collected_images_count` counts the unique images the actor received.
+- **Report changes** - Public marketplace pages can change. Use the Issues tab when a field that was previously available stops appearing.
 
 ## Integrations and Export Formats
 
@@ -235,23 +320,31 @@ The following example shows one representative dataset item. Fields that are not
 
 ### Can I scrape a filtered Mobile.de search?
 
-Yes. Create the filtered search on Mobile.de and provide the complete public results URL in `startUrl`. The actor keeps the URL filters while collecting the matching listings.
+Yes. Create the filtered search on Mobile.de and provide the public results URL in `startUrl`, or set the structured filters in the actor. The actor keeps the filters and checks that the returned page matches them.
+
+### How does the location filter work?
+
+Mobile.de radius search uses coordinates, not a city name. The actor converts a German city or postal code to coordinates and sets the radius. You can provide `latitude` and `longitude` directly to skip that step.
 
 ### How many listings can I collect?
 
-You can request up to 2,000 saved listings per run. The result count is also limited by the listings available in the supplied search and the 50-page safety ceiling.
+You can request up to 2,000 saved listings per run. The actual count depends on the listings available in your search and the 50-page search limit.
 
-### Can I collect dealer and private-seller listings?
+### How do I get the description and equipment list?
 
-Yes. The dataset includes seller information when Mobile.de publishes it, including seller type, name, ratings, and phone number when available.
+Enable `fetch_details`. The actor then adds the seller description, equipment features, labeled vehicle attributes, full image gallery, dealer address, and coordinates. Listings where the detail data is unavailable keep their search data and the run continues.
+
+### What happens when Mobile.de blocks a page?
+
+The actor retries the page with a fresh session and another verified request profile. If the page still fails, it stops safely. A run with no data at all fails with the reason, while a run with saved data keeps the partial dataset and logs a warning.
 
 ### Why are some fields missing?
 
-Fields are missing when a listing or seller does not publish the corresponding information. The actor omits unavailable values instead of filling them with guesses.
+Fields are missing when a listing or seller does not publish the corresponding information, or when `fetch_details` is disabled. The actor omits unavailable values instead of filling them with guesses.
 
-### Why is a Germany residential proxy recommended?
+### Do I need a proxy?
 
-Mobile.de can challenge repeated access, especially during larger or later-page collections. Germany residential sessions can improve run stability for recurring workflows.
+No. Tested runs collected listings without a proxy, including a three-page run with 60 unique records and a run with full listing details. Enable a residential proxy if Mobile.de starts challenging your IP during large or repeated collections.
 
 ### Can I run this Actor on a schedule?
 
