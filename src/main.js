@@ -1,11 +1,9 @@
 import { Actor, log } from 'apify';
 
-import { resolveLocationCoordinates } from './location.js';
 import { collectListingsFromNodes, isValidMappedRecord, mapSearchItem, mergeDetailIntoRecord } from './mapping.js';
 import { createMobileDeClient, MobileDeApiError } from './mobile-de-api.js';
 import { getProxyGroups, hasCustomProxyUrls, isProxyRequested } from './proxy-config.js';
 import {
-    applyLocationFilter,
     buildBaseSearchUrlCandidates,
     DEFAULT_SEARCH_URL,
     getListingFilterMismatchReason,
@@ -17,20 +15,25 @@ const MAX_RESULTS_WANTED = 2000;
 const MAX_PAGES = 50;
 const DEFAULT_MAX_PAGES = 50;
 const DEFAULT_RESULTS_WANTED = 20;
-const DEFAULT_RADIUS_KM = 50;
 const RESULTS_PER_PAGE = 20;
 const RUN_TIMEOUT_BUFFER_MS = 30000;
 const DETAIL_CONCURRENCY = 3;
+const MAX_CONSECUTIVE_PAGE_FAILURES = 2;
+const LEGACY_FILTER_INPUTS = [
+    'make',
+    'model',
+    'year',
+    'price',
+    'country',
+    'location',
+    'latitude',
+    'longitude',
+    'radius_km',
+];
 
 const toText = (value) => {
     if (typeof value === 'string' && value.trim()) return value.trim();
     return undefined;
-};
-
-const toFiniteNumber = (value) => {
-    if (value === undefined || value === null || value === '') return undefined;
-    const number = Number(value);
-    return Number.isFinite(number) ? number : undefined;
 };
 
 const toPositiveInt = (value, fallback) => {
@@ -77,19 +80,6 @@ const mapWithConcurrency = async (items, concurrency, worker) => {
     return results;
 };
 
-const normalizeCoordinates = (input) => {
-    const latitude = toFiniteNumber(input.latitude);
-    const longitude = toFiniteNumber(input.longitude);
-    if ((latitude === undefined) !== (longitude === undefined)) {
-        throw new Error('Provide both latitude and longitude, or neither of them.');
-    }
-    if (latitude === undefined) return undefined;
-    if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
-        throw new Error('latitude must be between -90 and 90 and longitude must be between -180 and 180.');
-    }
-    return { latitude, longitude };
-};
-
 const makeSessionPrefix = () => {
     const seed = Actor.getEnv().actorRunId || Math.random().toString(36).slice(2, 12);
     return `md${String(seed)
@@ -100,49 +90,33 @@ const makeSessionPrefix = () => {
 await Actor.main(async () => {
     const input = (await Actor.getInput()) || {};
     const startUrl = toText(input.startUrl);
-    const location = toText(input.location);
-    const make = toText(input.make);
-    const model = toText(input.model);
-    const year = toText(input.year);
-    const price = toText(input.price);
-    const country = toText(input.country);
+
+    const legacyFilterInputs = LEGACY_FILTER_INPUTS.filter((key) => {
+        const value = input[key];
+        return value !== undefined && value !== null && String(value).trim() !== '';
+    });
+    if (legacyFilterInputs.length) {
+        log.warning(
+            `Ignoring legacy filter input(s) ${legacyFilterInputs.join(', ')}; apply filters on Mobile.de and put them in startUrl.`,
+        );
+    }
 
     const resultsWanted = clampInt(toPositiveInt(input.results_wanted, DEFAULT_RESULTS_WANTED), 1, MAX_RESULTS_WANTED);
     const configuredMaxPages = clampInt(toPositiveInt(input.max_pages, DEFAULT_MAX_PAGES), 1, MAX_PAGES);
     const minimumPages = Math.ceil(resultsWanted / RESULTS_PER_PAGE);
     const maxPages = Math.min(MAX_PAGES, Math.max(configuredMaxPages, minimumPages));
-    const radiusKm = clampInt(toPositiveInt(input.radius_km, DEFAULT_RADIUS_KM), 1, 500);
     const fetchDetails = input.fetch_details === true;
 
-    if (!startUrl && !location && !make && !model && !year && !price && !country) {
-        log.info('No search input was supplied; using the documented default Mobile.de search.');
+    if (!startUrl) {
+        log.info('No startUrl was supplied; using the documented default Mobile.de search.');
     }
 
     let baseUrl;
     try {
-        const [{ url }] = buildBaseSearchUrlCandidates({
-            startUrl: startUrl || DEFAULT_SEARCH_URL,
-            filters: { make, model, year, price, country },
-        });
+        const [{ url }] = buildBaseSearchUrlCandidates({ startUrl: startUrl || DEFAULT_SEARCH_URL });
         baseUrl = url;
     } catch (error) {
         throw new Error(`Invalid search input: ${error.message}`);
-    }
-
-    const manualCoordinates = normalizeCoordinates(input);
-    let resolvedLocation;
-    if (manualCoordinates) {
-        resolvedLocation = { ...manualCoordinates, label: location };
-        if (location) log.debug('latitude and longitude take precedence over the location text.');
-    } else if (location) {
-        resolvedLocation = await resolveLocationCoordinates(location);
-        log.info(
-            `Location resolved | ${resolvedLocation.label || location} | radius ${radiusKm} km | source ${resolvedLocation.source}`,
-        );
-    }
-
-    if (resolvedLocation) {
-        baseUrl = applyLocationFilter(baseUrl, { ...resolvedLocation, radiusKm });
     }
 
     const customProxyUrlsConfigured = hasCustomProxyUrls(input.proxyConfiguration);
@@ -167,9 +141,41 @@ await Actor.main(async () => {
     }
 
     const usesUnblocker = getProxyGroups(effectiveProxyConfig).includes('UNBLOCKER');
+
+    // When the run has no proxy and Mobile.de blocks the caller's IP, retry the
+    // exhausted request ladder through Apify Proxy once instead of failing.
+    const escalateProxy = async () => {
+        if (!Actor.isAtHome()) return undefined;
+        for (const group of ['RESIDENTIAL', 'DATACENTER']) {
+            let candidate;
+            try {
+                candidate = await Actor.createProxyConfiguration({
+                    useApifyProxy: true,
+                    groups: [group],
+                    countryCode: 'DE',
+                    checkAccess: true,
+                });
+            } catch (error) {
+                log.debug(`Apify ${group} proxy is unavailable | ${error.message}`);
+                continue;
+            }
+            if (!candidate) continue;
+            try {
+                await candidate.newUrl('probe');
+            } catch (error) {
+                log.debug(`Apify ${group} proxy could not open a session | ${error.message}`);
+                continue;
+            }
+            log.warning(`Direct Mobile.de requests were blocked; continuing with the Apify ${group} proxy.`);
+            return { proxyConfiguration: candidate, usesUnblocker: group === 'RESIDENTIAL' };
+        }
+        return undefined;
+    };
+
     const client = createMobileDeClient({
         proxyConfiguration,
         usesUnblocker,
+        escalateProxy,
         sessionPrefix: makeSessionPrefix(),
         remainingRunTimeMs: getRemainingRunTimeMs,
         minRemainingRunTimeMs: RUN_TIMEOUT_BUFFER_MS,
@@ -190,6 +196,8 @@ await Actor.main(async () => {
     let emptyPageCount = 0;
     let stopReason = 'not_started';
     let lastFailure;
+    const failedPages = [];
+    let consecutivePageFailures = 0;
     const runWarnings = [];
 
     const enrichPage = async (records) => {
@@ -249,11 +257,21 @@ await Actor.main(async () => {
                 break;
             }
             lastFailure = error;
-            stopReason = 'page_fetch_failed';
+            failedPages.push(pageNumber);
+            consecutivePageFailures += 1;
             runWarnings.push(`Page ${pageNumber} request failed: ${error.message}`);
             log.warning(`Page ${pageNumber} request failed: ${error.message}`);
-            break;
+            if (consecutivePageFailures >= MAX_CONSECUTIVE_PAGE_FAILURES) {
+                stopReason = 'page_fetch_failed';
+                break;
+            }
+            // Let a later page use the recovered session or proxy instead of
+            // ending a run that already has usable data.
+            await sleep(1000 + Math.floor(Math.random() * 1000));
+            continue;
         }
+
+        consecutivePageFailures = 0;
 
         pagesFetched += 1;
         const listings = collectListingsFromNodes(searchResults.items);
@@ -336,13 +354,13 @@ await Actor.main(async () => {
     }
 
     log.info(
-        `Run summary | saved=${totalSaved}/${resultsWanted} | pages=${pagesFetched} | stop_reason=${stopReason} | duplicates=${duplicateCount} | filtered_out=${filteredOutCount} | invalid=${invalidCount} | details_fetched=${detailsFetched} | details_failed=${detailsFailed}`,
+        `Run summary | saved=${totalSaved}/${resultsWanted} | pages=${pagesFetched} | stop_reason=${stopReason} | failed_pages=${failedPages.length} | duplicates=${duplicateCount} | filtered_out=${filteredOutCount} | invalid=${invalidCount} | details_fetched=${detailsFetched} | details_failed=${detailsFailed}`,
     );
 
     if (!totalSaved) {
         const warningMessage =
-            'No listings were extracted. Broaden the search, check the location filter, or retry later.';
-        if (stopReason === 'page_fetch_failed' || stopReason === 'actor_timeout') {
+            'No listings were extracted. Check the filters in startUrl, broaden the search, or retry later.';
+        if (failedPages.length || stopReason === 'page_fetch_failed' || stopReason === 'actor_timeout') {
             throw lastFailure instanceof Error ? lastFailure : new Error(warningMessage);
         }
         log.warning(warningMessage);
@@ -351,17 +369,15 @@ await Actor.main(async () => {
             warnings: runWarnings.slice(-10),
             inputSummary: {
                 hasStartUrl: Boolean(startUrl),
-                hasLocation: Boolean(location),
-                hasCoordinates: Boolean(manualCoordinates),
-                make,
-                country,
                 resultsWanted,
                 maxPages,
                 fetchDetails,
             },
             generatedAt: new Date().toISOString(),
         });
-    } else if (stopReason === 'page_fetch_failed') {
-        log.warning('The run finished with partial data because a later page could not be fetched.');
+    } else if (failedPages.length) {
+        log.warning(
+            `The run finished with partial data because page(s) ${failedPages.join(', ')} could not be fetched.`,
+        );
     }
 });

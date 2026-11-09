@@ -1,83 +1,9 @@
-import {
-    getMobileDeMakeId,
-    getMobileDeMakeName,
-    normalizeMakeLookupKey,
-    requireMobileDeMakeId,
-} from './mobile-de-makes.js';
+import { getMobileDeMakeId, getMobileDeMakeName, normalizeMakeLookupKey } from './mobile-de-makes.js';
 
 export const SEARCH_PAGE_HOST = 'suchen.mobile.de';
 
 export const DEFAULT_SEARCH_URL = `https://${SEARCH_PAGE_HOST}/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car`;
 const START_URL_ALLOWED_HOST_SUFFIX = 'mobile.de';
-const SUPPORTED_COUNTRY_CODES = new Set([
-    'DE',
-    'EG',
-    'AL',
-    'AD',
-    'ET',
-    'BE',
-    'BA',
-    'BR',
-    'BG',
-    'DK',
-    'EE',
-    'FO',
-    'FI',
-    'FR',
-    'GR',
-    'GB',
-    'IE',
-    'IS',
-    'IL',
-    'IT',
-    'JP',
-    'JO',
-    'CA',
-    'HR',
-    'KW',
-    'LV',
-    'LB',
-    'LI',
-    'LT',
-    'LU',
-    'MT',
-    'MA',
-    'MK',
-    'MX',
-    'MD',
-    'MC',
-    'ME',
-    'NZ',
-    'NL',
-    'NG',
-    'NO',
-    'OM',
-    'AT',
-    'PL',
-    'PT',
-    'RO',
-    'RU',
-    'SM',
-    'SA',
-    'SE',
-    'CH',
-    'RS',
-    'SK',
-    'SI',
-    'ES',
-    'ZA',
-    'KR',
-    'TW',
-    'CZ',
-    'TN',
-    'TR',
-    'UA',
-    'HU',
-    'US',
-    'AE',
-    'BY',
-    'CY',
-]);
 
 const tryDecodeUrlText = (value) => {
     if (typeof value !== 'string') return value;
@@ -125,39 +51,6 @@ const isAllowedStartUrlHost = (hostname) => {
     return normalized === START_URL_ALLOWED_HOST_SUFFIX || normalized.endsWith(`.${START_URL_ALLOWED_HOST_SUFFIX}`);
 };
 
-const normalizeRangeFilter = (value, name, validatePart) => {
-    if (value === undefined || value === null || String(value).trim() === '') return undefined;
-
-    const raw = String(value).trim().replace(/\s+/g, '');
-    const parts = raw.split(':');
-    if (parts.length > 2 || !raw) {
-        throw new Error(`${name} must be a value or range in the form MIN:MAX.`);
-    }
-
-    const [minimum, maximum] = parts.length === 2 ? parts : [parts[0], parts[0]];
-    if (!minimum && !maximum) throw new Error(`${name} must contain at least one value.`);
-    if ((minimum && !validatePart(minimum)) || (maximum && !validatePart(maximum))) {
-        throw new Error(`${name} contains an invalid value: ${value}.`);
-    }
-
-    return parts.length === 2 ? `${minimum}:${maximum}` : minimum;
-};
-
-const normalizeYearFilter = (value) => normalizeRangeFilter(value, 'year', (part) => /^(?:19|20)\d{2}$/.test(part));
-
-const normalizePriceFilter = (value) => normalizeRangeFilter(value, 'price', (part) => /^\d+$/.test(part));
-
-const normalizeCountryCode = (value) => {
-    if (value === undefined || value === null || String(value).trim() === '') return undefined;
-    const countryCode = String(value).trim().toUpperCase();
-    if (!SUPPORTED_COUNTRY_CODES.has(countryCode)) {
-        throw new Error(
-            `country must be one of Mobile.de's supported ISO country codes: ${[...SUPPORTED_COUNTRY_CODES].join(', ')}.`,
-        );
-    }
-    return countryCode;
-};
-
 const isNumericId = (value) => typeof value === 'string' && /^\d+$/.test(value);
 
 const getMakeAndModelFromSearchUrl = (url) => {
@@ -171,41 +64,21 @@ const getMakeAndModelFromSearchUrl = (url) => {
     };
 };
 
-const applyMakeModelFilters = (url, { make, model }) => {
-    const rawMakeValue = make === undefined || make === null ? '' : String(make).trim();
-    const modelValue = model === undefined || model === null ? '' : String(model).trim();
-    const existingMakeModel = getMakeAndModelFromSearchUrl(url);
-    const makeValue = rawMakeValue ? requireMobileDeMakeId(rawMakeValue) : existingMakeModel.makeId || '';
+const normalizeUrlTextSearch = (url) => {
+    const existingUserInput = url.searchParams.get('userInput')?.trim();
+    const existingMakeId = getMobileDeMakeId(existingUserInput);
+    const existingMakeModelFilter = url.searchParams.get('ms')?.trim();
 
-    if (!makeValue && !modelValue) {
-        const existingUserInput = url.searchParams.get('userInput')?.trim();
-        const existingMakeId = getMobileDeMakeId(existingUserInput);
-        const existingMakeModelFilter = url.searchParams.get('ms')?.trim();
-
-        if (existingMakeId && !existingMakeModelFilter) {
-            url.searchParams.set('ms', `${existingMakeId};;;`);
-        }
-        if (existingMakeId || existingMakeModelFilter) {
-            // userInput is broad text search and can counteract an exact ms filter.
-            url.searchParams.delete('userInput');
-        }
-        return;
+    if (existingMakeId && !existingMakeModelFilter) {
+        url.searchParams.set('ms', `${existingMakeId};;;`);
     }
-
-    if (modelValue && !isNumericId(modelValue)) {
-        throw new Error('model must be a Mobile.de numeric model ID so the URL remains an exact filtered search.');
+    if (existingMakeId || existingMakeModelFilter) {
+        // userInput is broad text search and can counteract an exact ms filter.
+        url.searchParams.delete('userInput');
     }
-    if (!makeValue && modelValue) {
-        throw new Error('model requires a Mobile.de numeric make ID or a startUrl containing an exact ms make ID.');
-    }
-
-    const selectedModelValue = modelValue || (rawMakeValue ? '' : existingMakeModel.modelId || '');
-    url.searchParams.set('ms', `${makeValue};${selectedModelValue};;`);
-    // userInput is a broad text search and can counteract an exact ms filter.
-    url.searchParams.delete('userInput');
 };
 
-export const normalizeSearchUrl = (rawUrl, filters = {}) => {
+export const normalizeSearchUrl = (rawUrl) => {
     try {
         const url = new URL(rawUrl);
         url.protocol = 'https:';
@@ -216,19 +89,7 @@ export const normalizeSearchUrl = (rawUrl, filters = {}) => {
         if (!url.searchParams.has('s')) url.searchParams.set('s', 'Car');
         if (!url.searchParams.has('vc')) url.searchParams.set('vc', 'Car');
 
-        applyMakeModelFilters(url, filters);
-
-        const optionalFilters = [
-            ['year', 'fr', normalizeYearFilter],
-            ['price', 'p', normalizePriceFilter],
-            ['country', 'cn', normalizeCountryCode],
-        ];
-        for (const [inputName, queryParameter, normalize] of optionalFilters) {
-            const inputValue = filters[inputName];
-            if (inputValue === undefined || inputValue === null || String(inputValue).trim() === '') continue;
-            const normalizedValue = normalize(inputValue);
-            if (normalizedValue) url.searchParams.set(queryParameter, normalizedValue);
-        }
+        normalizeUrlTextSearch(url);
 
         return url.toString();
     } catch (error) {
@@ -237,29 +98,20 @@ export const normalizeSearchUrl = (rawUrl, filters = {}) => {
     }
 };
 
-export const buildBaseSearchUrlCandidates = ({ startUrl, filters }) => {
-    const hasStartUrl = typeof startUrl === 'string' && startUrl.trim();
-    const hasStructuredFilter = Object.values(filters || {}).some(
-        (value) => value !== undefined && value !== null && String(value).trim() !== '',
-    );
-    if (!hasStartUrl && !hasStructuredFilter) {
-        throw new Error('Provide startUrl or at least one structured Mobile.de filter.');
+export const buildBaseSearchUrlCandidates = ({ startUrl }) => {
+    if (typeof startUrl !== 'string' || !startUrl.trim()) {
+        throw new Error('Provide a Mobile.de search results URL in startUrl.');
     }
 
-    const parsedStartUrl = parseInputUrlLoosely(hasStartUrl ? startUrl : DEFAULT_SEARCH_URL);
+    const parsedStartUrl = parseInputUrlLoosely(startUrl);
     if (!parsedStartUrl) {
-        throw new Error('A valid Mobile.de startUrl is required when the supplied URL is not empty.');
+        throw new Error('A valid Mobile.de startUrl is required.');
     }
     if (!isAllowedStartUrlHost(parsedStartUrl.hostname)) {
         throw new Error(`startUrl host is not allowed: ${parsedStartUrl.hostname}`);
     }
 
-    return [
-        {
-            url: normalizeSearchUrl(parsedStartUrl.toString(), filters),
-            source: hasStartUrl ? 'user-start-url' : 'generated-from-filters',
-        },
-    ];
+    return [{ url: normalizeSearchUrl(parsedStartUrl.toString()), source: 'user-start-url' }];
 };
 
 export const withPageNumber = (rawUrl, pageNumber) => {
@@ -303,33 +155,6 @@ const parseBounds = (value) => {
     };
 };
 
-const formatCoordinate = (value) => String(Number(Number(value).toFixed(6)));
-
-export const applyLocationFilter = (rawUrl, { latitude, longitude, radiusKm = 50, label }) => {
-    const lat = Number(latitude);
-    const lon = Number(longitude);
-    const radius = Number(radiusKm);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        throw new Error('location requires valid latitude and longitude values.');
-    }
-    if (!Number.isFinite(radius) || radius < 1 || radius > 500) {
-        throw new Error('radius_km must be a number between 1 and 500.');
-    }
-
-    const url = new URL(rawUrl);
-    url.searchParams.set('ll', `${formatCoordinate(lat)},${formatCoordinate(lon)}`);
-    url.searchParams.set('rd', String(Math.round(radius)));
-    if (typeof label === 'string' && label.trim()) {
-        url.searchParams.set('gn', label.trim());
-    } else {
-        url.searchParams.delete('gn');
-    }
-    for (const obsolete of ['zip', 'rad', 'zipcodeRadius', 'zipr', 'asl']) {
-        url.searchParams.delete(obsolete);
-    }
-    return url.toString();
-};
-
 export const getExactSearchFilterParameters = (rawUrl) => {
     const url = new URL(rawUrl);
     const makeModel = getMakeAndModelFromSearchUrl(url);
@@ -352,6 +177,38 @@ const normalizeLatLong = (value) => {
     const [lat, lon] = value.split(',').map((part) => Number(part.trim()));
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
     return `${lat.toFixed(4)},${lon.toFixed(4)}`;
+};
+
+const getRequestedRangeBounds = (value) => {
+    if (!value) return undefined;
+    const parts = String(value).split(':');
+    if (parts.length === 2) return { minimum: parts[0] || undefined, maximum: parts[1] || undefined };
+    return { minimum: parts[0] || undefined, maximum: parts[0] || undefined };
+};
+
+const checkRangeEcho = (problems, label, requestedValue, echoed) => {
+    const requested = getRequestedRangeBounds(requestedValue);
+    if (!requested || !echoed || typeof echoed !== 'object') return;
+
+    const minimum = echoed.min === undefined || echoed.min === null ? '' : String(echoed.min).trim();
+    const maximum = echoed.max === undefined || echoed.max === null ? '' : String(echoed.max).trim();
+    // Mobile.de echoes only the lower bound for a single-value range such as p=20000.
+    const singleValue = requested.minimum !== undefined && requested.minimum === requested.maximum;
+
+    if (requested.minimum !== undefined) {
+        if (minimum && minimum !== requested.minimum) {
+            problems.push(`requested ${label} min ${requested.minimum}, received ${minimum}`);
+        } else if (!minimum) {
+            problems.push(`requested ${label} ${requestedValue} was not applied`);
+        }
+    }
+    if (requested.maximum !== undefined) {
+        if (maximum && maximum !== requested.maximum) {
+            problems.push(`requested ${label} max ${requested.maximum}, received ${maximum}`);
+        } else if (!maximum && !singleValue) {
+            problems.push(`requested ${label} ${requestedValue} was not applied`);
+        }
+    }
 };
 
 export const getServerFilterMismatches = ({ searchResults, searchUrl }) => {
@@ -399,6 +256,9 @@ export const getServerFilterMismatches = ({ searchResults, searchUrl }) => {
             problems.push(`requested radius center ${requestedPoint}, received ${returnedPoint}`);
         }
     }
+
+    if (requested.fr) checkRangeEcho(problems, 'year', requested.fr, filters.fr);
+    if (requested.price) checkRangeEcho(problems, 'price', requested.price, filters.p);
 
     return problems;
 };

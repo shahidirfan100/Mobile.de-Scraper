@@ -1,18 +1,18 @@
 ## What does Mobile.de Vehicle Scraper do?
 
-Mobile.de Vehicle Scraper collects public vehicle listings from a Mobile.de search results URL or from structured filters such as make, model, year, price, country, and location radius. Paste a filtered search URL or set the filters in the actor, choose how many listings and pages to collect, and receive structured records with vehicle specifications, prices, seller details, images, financing data, and direct listing URLs.
+Mobile.de Vehicle Scraper collects public vehicle listings from a Mobile.de search results URL. Build the filters you need on Mobile.de, paste the results URL, choose how many listings and pages to collect, and receive structured records with vehicle specifications, prices, seller details, images, financing data, and direct listing URLs.
 
 Use the dataset for automotive market research, price comparison, dealer inventory monitoring, vehicle sourcing, lead generation, and recurring market snapshots. You can also enable full listing details to add the seller description, equipment list, complete image gallery, dealer address, and map coordinates.
 
 ## Why use Mobile.de Vehicle Scraper?
 
 - **Search URL workflow** - Build the exact search on Mobile.de, copy the results URL, and run it without recreating every filter.
-- **Structured filters** - Build a search from make, model, year, price, country, city, postal code, or coordinates when you do not have a URL.
+- **URL-based filters** - Apply make, model, location radius, year, price, or country on Mobile.de and paste the results URL. Every filter in the URL is preserved.
 - **Vehicle market data** - Collect make, model, price, registration, mileage, power, fuel type, transmission, body type, emissions, weight, and other published specifications.
 - **Seller and location information** - Capture dealer or private-seller labels, seller names, ratings, phone numbers when published, city, postal code, country, address, and coordinates.
 - **Inventory monitoring** - Schedule repeat runs and compare prices, mileage, seller information, and available listings over time.
 - **Clean records** - Duplicate listings are removed, filter mismatches are skipped, and fields that Mobile.de does not publish are omitted from the record.
-- **Recovery on blocked pages** - The actor retries a blocked page with a fresh session and an alternate request profile, then stops safely instead of returning incorrect data.
+- **Recovery on blocked pages** - The actor retries a blocked page with a fresh session and an alternate request profile. If direct requests stay blocked, it automatically switches to Apify Proxy and continues, so a temporary block does not fail the run.
 
 ## What data can you extract from Mobile.de?
 
@@ -111,47 +111,37 @@ Each dataset item represents one vehicle listing. The actor keeps a field when M
 ## How to use Mobile.de Vehicle Scraper
 
 1. Open the actor on Apify Store.
-2. Paste a public Mobile.de search results URL into `startUrl`, or leave the default URL and set filters.
+2. Build the search you want on Mobile.de, including make, model, location radius, year, price, and country, then paste the results URL into `startUrl`.
 3. Set `results_wanted` and `max_pages` for the size of the collection.
 4. Enable `fetch_details` only when you need descriptions, equipment, dealer addresses, and full galleries.
 5. Run the actor and review the dataset preview.
 6. Download the results or connect the dataset to your workflow.
 
-The actor accepts Mobile.de hosts such as `suchen.mobile.de`, `www.mobile.de`, and `m.mobile.de`, then normalizes the request to the canonical `suchen.mobile.de` search page. Filters already in `startUrl` are preserved unless you provide the matching input. Make names are matched case-insensitively, accents and punctuation are normalized, and every current make exposed by Mobile.de is converted to its numeric filter value. For example, BMW becomes `3500`, Ford `9000`, Audi `1900`, Mercedes-Benz `17200`, Volkswagen `25200`, and Toyota `24100`. Numeric make and model IDs remain supported. Unknown text makes are rejected instead of becoming a broad text search.
+The actor accepts Mobile.de hosts such as `suchen.mobile.de`, `www.mobile.de`, and `m.mobile.de`, then normalizes the request to the canonical `suchen.mobile.de` search page. Every filter in `startUrl` is preserved, including make, model, location radius, year, price, and country. The URL is the only source of search filters; the actor does not add filters of its own.
 
-Location input is converted to a radius search around the resolved city or postal code. You can also provide `latitude` and `longitude` directly to skip geocoding. The actor confirms that Mobile.de applied the requested make, country, location radius, and page number before it saves records. If a page ignores a filter or returns the wrong page, the actor retries with another request profile and fails clearly if the problem continues.
+The actor confirms that Mobile.de applied the requested make, country, location radius, page number, year, and price before it saves records. If a page ignores a filter or returns the wrong page, the actor retries with another request profile and fails clearly if the problem continues.
 
 ## Input Parameters
 
-| Parameter            | Type    | Required | Default                   | Description                                                                                                                                                 |
-| -------------------- | ------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `startUrl`           | String  | No       | Canonical car search page | Public Mobile.de search results URL. Filters already in the URL are preserved unless overridden.                                                            |
-| `location`           | String  | No       | -                         | German city or postal code such as `Berlin` or `10115`. Converted to a radius search.                                                                       |
-| `latitude`           | Number  | No       | -                         | Latitude for a radius search. Provide it with `longitude`. Overrides `location`.                                                                            |
-| `longitude`          | Number  | No       | -                         | Longitude for a radius search. Provide it with `latitude`. Overrides `location`.                                                                            |
-| `radius_km`          | Integer | No       | `50`                      | Radius around the resolved location. Accepted range is 1 to 500.                                                                                            |
-| `make`               | String  | No       | -                         | Mobile.de make name or numeric ID. Names are converted to exact filters.                                                                                    |
-| `model`              | String  | No       | -                         | Numeric Mobile.de model ID used with a make ID.                                                                                                             |
-| `year`               | String  | No       | -                         | First-registration year or range: `2020`, `2020:2024`, `:2024`, or `2020:`.                                                                                 |
-| `price`              | String  | No       | -                         | Gross price in EUR or range: `10000`, `10000:30000`, `:30000`, or `10000:`.                                                                                 |
-| `country`            | String  | No       | -                         | Seller country ISO code from Mobile.de's selector, such as `DE`, `AT`, `FR`, `GB`, or `US`.                                                                 |
-| `results_wanted`     | Integer | No       | `20`                      | Maximum number of listings to save. Accepted range is 1 to 2000.                                                                                            |
-| `max_pages`          | Integer | No       | `50`                      | Maximum result pages to scan. Accepted range is 1 to 50. The actor may raise a smaller value when more pages are needed for the requested result count.     |
-| `fetch_details`      | Boolean | No       | `false`                   | Add description, features, detail attributes, full gallery, dealer address, and coordinates. Makes one extra request per listing.                           |
-| `proxyConfiguration` | Object  | No       | No proxy                  | Optional proxy settings. Tested runs work without a proxy. Enable a residential proxy if Mobile.de challenges your IP during large or repeated collections. |
+| Parameter            | Type    | Required | Default                   | Description                                                                                                                                                                                                                                            |
+| -------------------- | ------- | -------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `startUrl`           | String  | No       | Canonical car search page | Public Mobile.de search results URL. Every filter in the URL is preserved.                                                                                                                                                                             |
+| `results_wanted`     | Integer | No       | `20`                      | Maximum number of listings to save. Accepted range is 1 to 2000.                                                                                                                                                                                       |
+| `max_pages`          | Integer | No       | `50`                      | Maximum result pages to scan. Accepted range is 1 to 50. The actor may raise a smaller value when more pages are needed for the requested result count.                                                                                                |
+| `fetch_details`      | Boolean | No       | `false`                   | Add description, features, detail attributes, full gallery, dealer address, and coordinates. Makes one extra request per listing.                                                                                                                      |
+| `proxyConfiguration` | Object  | No       | No proxy                  | Optional proxy settings. Tested runs work without a proxy. If direct requests are blocked, the actor automatically retries through Apify Proxy (residential first, then datacenter, country DE). Set a proxy here to control the proxy from the start. |
 
-The `country` selector supports the codes Mobile.de exposes: `DE`, `EG`, `AL`, `AD`, `ET`, `BE`, `BA`, `BR`, `BG`, `DK`, `EE`, `FO`, `FI`, `FR`, `GR`, `GB`, `IE`, `IS`, `IL`, `IT`, `JP`, `JO`, `CA`, `HR`, `KW`, `LV`, `LB`, `LI`, `LT`, `LU`, `MT`, `MA`, `MK`, `MX`, `MD`, `MC`, `ME`, `NZ`, `NL`, `NG`, `NO`, `OM`, `AT`, `PL`, `PT`, `RO`, `RU`, `SM`, `SA`, `SE`, `CH`, `RS`, `SK`, `SI`, `ES`, `ZA`, `KR`, `TW`, `CZ`, `TN`, `TR`, `UA`, `HU`, `US`, `AE`, `BY`, and `CY`.
+Legacy filter fields from older versions (`make`, `model`, `year`, `price`, `country`, `location`, `latitude`, `longitude`, `radius_km`) are accepted but ignored so existing tasks keep running; put every filter in `startUrl`.
 
 ## Usage Examples
 
 ### Collect BMW listings in Germany
 
-Use a make and country filter without a search URL.
+Run the filtered search URL from Mobile.de.
 
 ```json
 {
-    "make": "BMW",
-    "country": "DE",
+    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car&ms=3500%3B%3B%3B&cn=DE",
     "results_wanted": 100,
     "max_pages": 5
 }
@@ -159,16 +149,11 @@ Use a make and country filter without a search URL.
 
 ### Search around Berlin with year and price filters
 
-The location text is converted to a 50 km radius search around Berlin.
+Apply the make, radius, year, price, and country on Mobile.de and paste the complete URL.
 
 ```json
 {
-    "location": "Berlin",
-    "radius_km": 50,
-    "make": "Volkswagen",
-    "year": "2020:2024",
-    "price": "10000:30000",
-    "country": "DE",
+    "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car&ms=3500%3B%3B%3B&ll=52.532%2C13.3848&rd=50&gn=Berlin&fr=2020%3A2024&p=10000%3A30000&cn=DE",
     "results_wanted": 60,
     "max_pages": 3
 }
@@ -184,21 +169,6 @@ Full details add one request per listing, so start with a small result count.
     "results_wanted": 20,
     "max_pages": 1,
     "fetch_details": true
-}
-```
-
-### Use explicit coordinates
-
-Provide coordinates when you already know the search center.
-
-```json
-{
-    "latitude": 52.532191,
-    "longitude": 13.384557,
-    "radius_km": 25,
-    "make": "Audi",
-    "results_wanted": 40,
-    "max_pages": 2
 }
 ```
 
@@ -294,9 +264,9 @@ The example shows one record with full details enabled. Fields that are not publ
 
 ## Tips for Best Results
 
-- **Use a complete search URL** - Apply the important filters on Mobile.de before copying the results URL.
+- **Use a complete search URL** - Apply the important filters, including make, model, location radius, year, price, and country, on Mobile.de before copying the results URL.
 - **Start with a small run** - Test 20 listings and a few pages before increasing the collection size.
-- **Use a location radius** - `location` and `radius_km` find cars around a city or postal code. Use coordinates when you need an exact center.
+- **Use a location radius** - Apply the city, postal code, or radius on Mobile.de and paste the results URL. The actor preserves the radius search exactly as Mobile.de encoded it.
 - **Enable details selectively** - `fetch_details` adds the description, equipment, dealer address, and full gallery, but it makes one extra request per listing.
 - **Match the limits to the goal** - `results_wanted` controls saved records, while `max_pages` controls how far the search is traversed.
 - **Review source availability** - Seller phones, ratings, financing values, technical fields, and images vary by listing. `images_count` is Mobile.de's announced total. `collected_images_count` counts the unique images the actor received.
@@ -320,11 +290,11 @@ The example shows one record with full details enabled. Fields that are not publ
 
 ### Can I scrape a filtered Mobile.de search?
 
-Yes. Create the filtered search on Mobile.de and provide the public results URL in `startUrl`, or set the structured filters in the actor. The actor keeps the filters and checks that the returned page matches them.
+Yes. Create the filtered search on Mobile.de and paste the public results URL into `startUrl`. The actor keeps the make, model, location radius, year, price, and country filters in the URL and checks that the returned page matches them.
 
 ### How does the location filter work?
 
-Mobile.de radius search uses coordinates, not a city name. The actor converts a German city or postal code to coordinates and sets the radius. You can provide `latitude` and `longitude` directly to skip that step.
+Mobile.de radius search uses coordinates encoded in the URL. Set the city, postal code, or radius on Mobile.de, then paste the resulting results URL into `startUrl`. The actor preserves `ll`, `rd`, and `gn` exactly as Mobile.de produced them and verifies the returned radius center.
 
 ### How many listings can I collect?
 
@@ -336,7 +306,7 @@ Enable `fetch_details`. The actor then adds the seller description, equipment fe
 
 ### What happens when Mobile.de blocks a page?
 
-The actor retries the page with a fresh session and another verified request profile. If the page still fails, it stops safely. A run with no data at all fails with the reason, while a run with saved data keeps the partial dataset and logs a warning.
+The actor retries the page with a fresh session and another verified request profile. If the whole direct ladder is blocked, it automatically switches to Apify Proxy and retries once. A page that still fails after that is skipped so the rest of the run can continue, and the summary reports which pages were skipped. A run with no saved data fails with the reason, while a run with saved data keeps the partial dataset and logs a warning.
 
 ### Why are some fields missing?
 
@@ -344,7 +314,7 @@ Fields are missing when a listing or seller does not publish the corresponding i
 
 ### Do I need a proxy?
 
-No. Tested runs collected listings without a proxy, including a three-page run with 60 unique records and a run with full listing details. Enable a residential proxy if Mobile.de starts challenging your IP during large or repeated collections.
+No. Tested runs collected listings without a proxy, including a three-page run with 60 unique records and a run with full listing details. If Mobile.de blocks the direct connection during a run, the actor automatically retries through Apify Proxy so the run can finish. You can also set a proxy in the input when you want every request to use it from the start.
 
 ### Can I run this Actor on a schedule?
 

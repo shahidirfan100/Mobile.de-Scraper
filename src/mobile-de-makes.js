@@ -219,15 +219,6 @@ export const getMobileDeMakeId = (value) => {
     return MAKE_IDS_BY_LOOKUP_KEY.get(lookupKey) || COMMON_MAKE_ALIASES.get(lookupKey);
 };
 
-export const requireMobileDeMakeId = (value) => {
-    const makeId = getMobileDeMakeId(value);
-    if (makeId) return makeId;
-
-    throw new Error(
-        `Unknown Mobile.de make "${value}". Use a make name from the Mobile.de selector or its numeric ID; broad userInput search is not used for make filtering.`,
-    );
-};
-
 export const getMobileDeMakeName = (value) => {
     const makeId = getMobileDeMakeId(value);
     if (!makeId) return undefined;

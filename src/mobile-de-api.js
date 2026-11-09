@@ -24,10 +24,11 @@ const BASE_HEADERS = {
 };
 
 const RETRYABLE_KINDS = new Set(['rate_limited', 'server_error', 'network', 'timeout']);
-const ROTATE_KINDS = new Set(['blocked', 'rate_limited', 'server_error', 'network', 'timeout']);
+const ROTATE_KINDS = new Set(['blocked', 'challenge', 'rate_limited', 'server_error', 'network', 'timeout']);
 const SEARCH_STRATEGY_LIMIT = 10;
 const DETAIL_STRATEGY_LIMIT = 8;
 const ATTEMPTS_PER_STRATEGY = 2;
+const DETAIL_FAILURE_LIMIT = 6;
 
 const sleep = (ms) =>
     new Promise((resolve) => {
@@ -95,7 +96,7 @@ export const readApiError = (payload) => {
     return undefined;
 };
 
-const normalizeSearchResults = (value) => {
+const normalizeSearchResults = (value, fallbackFilters) => {
     let items;
     if (Array.isArray(value.items)) items = value.items;
     else if (Array.isArray(value.listings)) items = value.listings;
@@ -109,6 +110,8 @@ const normalizeSearchResults = (value) => {
         hasNextPage = page < numPages;
     }
 
+    const filters = [value.filters, fallbackFilters].find((entry) => entry && typeof entry === 'object');
+
     return {
         items,
         page,
@@ -116,7 +119,7 @@ const normalizeSearchResults = (value) => {
         hasNextPage,
         searchId: toText(value.searchId),
         total: toFiniteNumber(value.numResultsTotal ?? value.total ?? value.totalResults ?? value.numResults),
-        filters: value.filters && typeof value.filters === 'object' ? value.filters : undefined,
+        filters,
     };
 };
 
@@ -134,7 +137,8 @@ export const extractSearchResults = (payload) => {
     ];
     for (const candidate of candidates) {
         if (!candidate || typeof candidate !== 'object') continue;
-        const normalized = normalizeSearchResults(candidate);
+        // Mobile.de echoes the applied filters next to searchResults, not inside it.
+        const normalized = normalizeSearchResults(candidate, payload.filters);
         if (normalized) return normalized;
     }
     return undefined;
@@ -244,7 +248,9 @@ const evaluateResponse = ({ response, text, kind, validate }) => {
 
     const payload = tryParseJson(text);
     if (!payload) {
-        return { failure: { kind: 'invalid_body', status: response.status, reason: 'response was not JSON' } };
+        // A 200 with HTML is an SPA fallback or an Akamai challenge page. The
+        // current session is tainted, so the next strategy must start fresh.
+        return { failure: { kind: 'challenge', status: response.status, reason: 'response was not JSON' } };
     }
 
     const apiError = readApiError(payload);
@@ -279,6 +285,7 @@ const evaluateResponse = ({ response, text, kind, validate }) => {
 export const createMobileDeClient = ({
     proxyConfiguration,
     usesUnblocker = false,
+    escalateProxy,
     sessionPrefix,
     requestTimeoutMs = 20000,
     remainingRunTimeMs = () => Number.POSITIVE_INFINITY,
@@ -286,18 +293,24 @@ export const createMobileDeClient = ({
 } = {}) => {
     const clients = new Map();
     const preferred = new Map();
+    let activeProxyConfiguration = proxyConfiguration;
+    let activeUsesUnblocker = usesUnblocker;
     let proxyUrl;
     let sessionCount = 0;
+    let escalated = false;
+    let detailFailureStreak = 0;
 
     const rotateProxySession = async () => {
         clients.clear();
-        if (!proxyConfiguration) return;
+        proxyUrl = undefined;
+        if (!activeProxyConfiguration) return;
         sessionCount += 1;
-        const sessionId = usesUnblocker ? undefined : `${sessionPrefix}_${sessionCount}`;
-        proxyUrl = await proxyConfiguration.newUrl(sessionId);
-        if (typeof proxyUrl !== 'string' || !proxyUrl.trim()) {
+        const sessionId = activeUsesUnblocker ? undefined : `${sessionPrefix}_${sessionCount}`;
+        const url = await activeProxyConfiguration.newUrl(sessionId);
+        if (typeof url !== 'string' || !url.trim()) {
             throw new Error('The configured proxy did not return a usable request session.');
         }
+        proxyUrl = url;
     };
 
     const getClient = (browser) => {
@@ -337,12 +350,13 @@ export const createMobileDeClient = ({
         return evaluateResponse({ response, text, kind, validate });
     };
 
-    const request = async ({ kind, searchUrl, validate }) => {
-        if (proxyConfiguration && proxyUrl === undefined) {
+    const runLadder = async ({ kind, searchUrl, validate }) => {
+        if (activeProxyConfiguration && proxyUrl === undefined) {
             await rotateProxySession();
         }
 
         const ladder = buildStrategyLadder(kind, preferred.get(kind));
+        const attemptsPerStrategy = kind === 'detail' ? 1 : ATTEMPTS_PER_STRATEGY;
         let lastFailure;
         let lastStrategy;
         let attempts = 0;
@@ -356,7 +370,7 @@ export const createMobileDeClient = ({
                 await rotateProxySession();
             }
 
-            for (let attempt = 1; attempt <= ATTEMPTS_PER_STRATEGY; attempt += 1) {
+            for (let attempt = 1; attempt <= attemptsPerStrategy; attempt += 1) {
                 if (remainingRunTimeMs() <= minRemainingRunTimeMs) throw makeTimeoutError();
                 attempts += 1;
                 const result = await performRequest({ strategy, kind, searchUrl, validate });
@@ -369,7 +383,7 @@ export const createMobileDeClient = ({
                 lastStrategy = strategy;
                 rotateNext = ROTATE_KINDS.has(result.failure.kind);
 
-                if (!RETRYABLE_KINDS.has(result.failure.kind) || attempt >= ATTEMPTS_PER_STRATEGY) break;
+                if (!RETRYABLE_KINDS.has(result.failure.kind) || attempt >= attemptsPerStrategy) break;
 
                 const waitMs = result.failure.retryAfterMs ?? backoffMs(attempt);
                 log.debug(
@@ -394,13 +408,55 @@ export const createMobileDeClient = ({
         });
     };
 
+    const request = async (args) => {
+        try {
+            return await runLadder(args);
+        } catch (error) {
+            if (error?.code === 'ACTOR_TIMEOUT_APPROACHING') throw error;
+
+            const failureKind = error instanceof MobileDeApiError ? error.kind : undefined;
+            const canEscalate =
+                Boolean(escalateProxy) &&
+                !escalated &&
+                !activeProxyConfiguration &&
+                args.kind === 'search' &&
+                ROTATE_KINDS.has(failureKind) &&
+                remainingRunTimeMs() > minRemainingRunTimeMs;
+            if (!canEscalate) throw error;
+
+            escalated = true;
+            let escalation;
+            try {
+                escalation = await escalateProxy(error);
+            } catch (escalationError) {
+                log.warning(`Proxy escalation failed | ${escalationError.message}`);
+                throw error;
+            }
+            if (!escalation?.proxyConfiguration) throw error;
+
+            activeProxyConfiguration = escalation.proxyConfiguration;
+            activeUsesUnblocker = Boolean(escalation.usesUnblocker);
+            clients.clear();
+            proxyUrl = undefined;
+            preferred.delete(args.kind);
+            return runLadder(args);
+        }
+    };
+
     return {
         fetchSearch: ({ searchUrl, validate }) => request({ kind: 'search', searchUrl, validate }),
         fetchDetail: async ({ listingUrl }) => {
+            if (detailFailureStreak >= DETAIL_FAILURE_LIMIT) return undefined;
             try {
-                return await request({ kind: 'detail', searchUrl: listingUrl });
+                const detail = await request({ kind: 'detail', searchUrl: listingUrl });
+                detailFailureStreak = 0;
+                return detail;
             } catch (error) {
                 if (error?.code === 'ACTOR_TIMEOUT_APPROACHING') throw error;
+                detailFailureStreak += 1;
+                if (detailFailureStreak === DETAIL_FAILURE_LIMIT) {
+                    log.warning('Detail requests keep failing; skipping the remaining detail fetches for this run.');
+                }
                 log.debug(`Detail enrichment skipped | ${error.message}`);
                 return undefined;
             }

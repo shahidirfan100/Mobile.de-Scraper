@@ -41,6 +41,15 @@ test('reads search results from a nested data envelope', () => {
     assert.equal(results.items.length, 1);
 });
 
+test('reads the applied filters echoed next to searchResults', () => {
+    const results = extractSearchResults({
+        filters: { ms: [{ make: '3500' }], location: { country: 'DE' } },
+        searchResults: { page: 1, numPages: 1, hasNextPage: false, items: [] },
+    });
+    assert.deepEqual(results.filters.ms, [{ make: '3500' }]);
+    assert.equal(results.filters.location.country, 'DE');
+});
+
 test('accepts an empty result page', () => {
     const results = extractSearchResults({ searchResults: { page: 1, numPages: 1, hasNextPage: false, items: [] } });
     assert.deepEqual(results.items, []);

@@ -1,153 +1,16 @@
 {
     "title": "Mobile.de Vehicle Scraper",
-    "description": "Collect vehicle listings from Mobile.de search results with pagination, exact filters, location radius, and optional full listing details.",
+    "description": "Collect vehicle listings from a Mobile.de search results URL with pagination and optional full listing details. Build every filter you need on Mobile.de and paste the results URL.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
         "startUrl": {
             "title": "Start URL",
             "type": "string",
-            "description": "Public Mobile.de search results URL. Filters already in the URL are preserved unless the matching input below overrides them.",
+            "description": "Paste a public Mobile.de search results URL. Every filter in the URL, including make, model, location radius, year, price, and country, is preserved.",
             "editor": "textfield",
             "default": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car",
             "prefill": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car"
-        },
-        "location": {
-            "title": "Location",
-            "type": "string",
-            "description": "German city or postal code, such as Berlin or 10115. The actor converts it to a radius search. Use latitude and longitude to skip geocoding.",
-            "editor": "textfield",
-            "example": "Berlin"
-        },
-        "latitude": {
-            "title": "Latitude",
-            "type": "number",
-            "description": "Latitude for a radius search. Provide it together with longitude. Overrides the location text.",
-            "minimum": -90,
-            "maximum": 90,
-            "example": 52.52
-        },
-        "longitude": {
-            "title": "Longitude",
-            "type": "number",
-            "description": "Longitude for a radius search. Provide it together with latitude. Overrides the location text.",
-            "minimum": -180,
-            "maximum": 180,
-            "example": 13.405
-        },
-        "radius_km": {
-            "title": "Location radius (km)",
-            "type": "integer",
-            "description": "Radius around the resolved location. Used when location, latitude, or longitude is provided.",
-            "minimum": 1,
-            "maximum": 500,
-            "default": 50,
-            "editor": "number",
-            "example": 50
-        },
-        "make": {
-            "title": "Make",
-            "type": "string",
-            "description": "Mobile.de make name or numeric ID for exact filtering. Names such as BMW, Audi, Mercedes-Benz, Volkswagen, Ford, and Toyota are converted to the matching make ID.",
-            "editor": "textfield",
-            "example": "BMW"
-        },
-        "model": {
-            "title": "Model",
-            "type": "string",
-            "description": "Mobile.de numeric model ID used with a numeric make ID, such as 10 for BMW 320.",
-            "editor": "textfield",
-            "example": "10"
-        },
-        "year": {
-            "title": "First registration year",
-            "type": "string",
-            "description": "First-registration year or range: 2020, 2020:2024, :2024, or 2020:.",
-            "editor": "textfield",
-            "example": "2020:2024"
-        },
-        "price": {
-            "title": "Price in EUR",
-            "type": "string",
-            "description": "Gross price or price range in EUR: 10000, 10000:30000, :30000, or 10000:.",
-            "editor": "textfield",
-            "example": "10000:30000"
-        },
-        "country": {
-            "title": "Seller country",
-            "type": "string",
-            "description": "Seller-country filter using one of the supported ISO country codes.",
-            "editor": "select",
-            "enum": [
-                "DE",
-                "EG",
-                "AL",
-                "AD",
-                "ET",
-                "BE",
-                "BA",
-                "BR",
-                "BG",
-                "DK",
-                "EE",
-                "FO",
-                "FI",
-                "FR",
-                "GR",
-                "GB",
-                "IE",
-                "IS",
-                "IL",
-                "IT",
-                "JP",
-                "JO",
-                "CA",
-                "HR",
-                "KW",
-                "LV",
-                "LB",
-                "LI",
-                "LT",
-                "LU",
-                "MT",
-                "MA",
-                "MK",
-                "MX",
-                "MD",
-                "MC",
-                "ME",
-                "NZ",
-                "NL",
-                "NG",
-                "NO",
-                "OM",
-                "AT",
-                "PL",
-                "PT",
-                "RO",
-                "RU",
-                "SM",
-                "SA",
-                "SE",
-                "CH",
-                "RS",
-                "SK",
-                "SI",
-                "ES",
-                "ZA",
-                "KR",
-                "TW",
-                "CZ",
-                "TN",
-                "TR",
-                "UA",
-                "HU",
-                "US",
-                "AE",
-                "BY",
-                "CY"
-            ],
-            "example": "DE"
         },
         "results_wanted": {
             "title": "Maximum number of listings",
@@ -179,13 +42,12 @@
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
-            "description": "Optional. Tested runs work without a proxy. Enable a residential proxy if Mobile.de challenges your IP during large or repeated collections.",
+            "description": "Optional. Tested runs work without a proxy. If direct requests are blocked, the actor automatically retries through Apify Proxy (residential first, then datacenter, country DE). Set a proxy here to use it from the start.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": false
             }
         }
     },
-    "required": [],
-    "additionalProperties": false
+    "required": []
 }

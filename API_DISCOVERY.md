@@ -118,16 +118,15 @@ The actor compares `searchResults.page` with the requested page and treats a mis
 
 ## Filter parameters
 
-Live search URLs and response `filters` objects were compared. These parameters work with the search endpoint:
+Live search URLs and response `filters` objects were compared. These parameters work with the search endpoint. The actor preserves all of them from `startUrl`; it does not build filters from input fields.
 
-| Actor input | Mobile.de parameter | Format                                | Verified result                                 |
-| ----------- | ------------------- | ------------------------------------- | ----------------------------------------------- |
-| `make`      | `ms`                | `<makeId>;<modelId>;;`                | `ms=3500;;;` returned BMW only                  |
-| `model`     | `ms`                | `<makeId>;<modelId>;;`                | `ms=3500;10;;` returned BMW model 10            |
-| `year`      | `fr`                | `YYYY`, `YYYY:YYYY`, `:YYYY`, `YYYY:` | `2020:2022` returned 2020 to 2021 on page 1     |
-| `price`     | `p`                 | `EUR` or `MIN:MAX`                    | `10000:20000` returned 10777 to 19990           |
-| `country`   | `cn`                | ISO country code                      | `cn=DE` returned German sellers only            |
-| `location`  | `ll` plus `rd`      | `lat,lon` plus radius in km           | 50 km around Berlin returned Berlin area cities |
+| Filter     | Mobile.de parameter | Format                                | Verified result                                 |
+| ---------- | ------------------- | ------------------------------------- | ----------------------------------------------- |
+| Make/model | `ms`                | `<makeId>;<modelId>;;`                | `ms=3500;;;` returned BMW only                  |
+| Year       | `fr`                | `YYYY`, `YYYY:YYYY`, `:YYYY`, `YYYY:` | `2020:2022` returned 2020 to 2021 on page 1     |
+| Price      | `p`                 | `EUR` or `MIN:MAX`                    | `10000:20000` returned 10777 to 19990           |
+| Country    | `cn`                | ISO country code                      | `cn=DE` returned German sellers only            |
+| Location   | `ll` plus `rd`      | `lat,lon` plus radius in km           | 50 km around Berlin returned Berlin area cities |
 
 ### Location correction
 
@@ -150,7 +149,7 @@ ll=52.532,13.3848&rd=100  -> total 5033, wider Berlin area
 
 `gn` can be sent with `ll` and `rd` for display, and the response echoes it under `filters.location.address`. It does not filter on its own.
 
-The actor geocodes a city or postal code to coordinates with Nominatim and falls back to Photon. A direct `latitude` and `longitude` input skips geocoding. The response `filters.location.latLong` is checked to confirm that the radius was applied.
+Apply the city, postal code, or radius on Mobile.de and paste the resulting URL. The actor preserves `ll`, `rd`, and `gn` as Mobile.de encoded them. The response `filters.location.latLong` is checked to confirm that the radius was applied.
 
 ## Response shapes
 
@@ -158,22 +157,24 @@ Search response:
 
 ```json
 {
+    "filters": {
+        "s": "Car",
+        "vc": "Car",
+        "ms": [{ "make": "3500", "model": "", "modelGroup": "", "modelDescription": "" }],
+        "location": { "country": "DE" }
+    },
     "searchResults": {
         "searchId": "uuid",
         "numResultsTotal": 123066,
         "page": 1,
         "numPages": 50,
         "hasNextPage": true,
-        "filters": {
-            "s": "Car",
-            "vc": "Car",
-            "ms": [{ "make": "3500", "model": "" }],
-            "location": { "country": "DE" }
-        },
         "items": []
     }
 }
 ```
+
+`filters` is echoed at the top level of the payload, next to `searchResults`, not inside it (verified 2026-11-09). The actor accepts both locations. The echoed shapes used for verification are `ms: [{ make }]`, `location: { country, latLong, address, radius }`, `fr: { min, max }`, and `p: { min, max }`. A single-value price such as `p=20000` is echoed as `{ "min": "20000" }` without `max`, and `fr=2020` is echoed as `{ "min": "2020", "max": "" }`.
 
 `items` can contain plain listings, ad slots, and nested groups such as `page1Ads` with their own `items` array. The actor walks nested nodes and keeps nodes with a numeric `id` and a title.
 
@@ -215,18 +216,18 @@ The detail payload adds the description, 28 to 38 labeled attributes, 38 to 83 e
 
 The actor was tested against these observed failures:
 
-| Failure                    | Observed                                             | Recovery                                           |
-| -------------------------- | ---------------------------------------------------- | -------------------------------------------------- |
-| Akamai block               | 403 HTML on `suchen.mobile.de` and `m.mobile.de`     | Move to a known JSON host                          |
-| SPA fallback               | 200 HTML on unknown paths                            | Reject non-JSON and retry another strategy         |
-| Android fingerprint block  | 403 on okhttp profiles                               | Skip okhttp profiles, use verified ones            |
-| Rate limit or server error | 429 or 5xx                                           | Bounded retry with `Retry-After` or backoff        |
-| Network timeout            | Request timeout                                      | Retry once, then switch profile and session        |
-| Filter ignored             | Response `filters` does not echo the request         | Reject the page and retry                          |
-| Wrong page                 | `searchResults.page` differs from the requested page | Reject the page and retry                          |
-| Detail unavailable         | Detail request fails                                 | Keep the search record, log one page-level warning |
+| Failure                    | Observed                                             | Recovery                                                                                                    |
+| -------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Akamai block               | 403 HTML on `suchen.mobile.de` and `m.mobile.de`     | Move to a known JSON host, rotate the session, then escalate to Apify Proxy if direct requests stay blocked |
+| SPA fallback               | 200 HTML on unknown paths                            | Reject non-JSON, rotate the session, retry another strategy                                                 |
+| Android fingerprint block  | 403 on okhttp profiles                               | Skip okhttp profiles, use verified ones                                                                     |
+| Rate limit or server error | 429 or 5xx                                           | Bounded retry with `Retry-After` or backoff                                                                 |
+| Network timeout            | Request timeout                                      | Retry once, then switch profile and session                                                                 |
+| Filter ignored             | Response `filters` does not echo the request         | Reject the page and retry                                                                                   |
+| Wrong page                 | `searchResults.page` differs from the requested page | Reject the page and retry                                                                                   |
+| Detail unavailable         | Detail request fails                                 | Keep the search record, log one page-level warning, and skip details after six consecutive detail failures  |
 
-The request ladder is bounded. It tries the primary combination, other verified browser profiles, alternate client headers, and alternate JSON hosts. A fresh proxy session is requested only when a blocked, rate-limited, server, or network failure occurs. A successful combination is remembered and tried first for later pages.
+The request ladder is bounded. It tries the primary combination, other verified browser profiles, alternate client headers, and alternate JSON hosts. A fresh proxy session is requested only when a blocked, rate-limited, server, or network failure occurs. A successful combination is remembered and tried first for later pages. When the run has no proxy configured and the whole direct ladder is blocked, the actor creates an Apify Proxy configuration (RESIDENTIAL first, then DATACENTER, country DE) and retries the ladder once. A single failed page no longer ends a run that already has data: the actor moves on to the next page and reports the skipped pages in the summary.
 
 ## Rejected approaches
 
@@ -246,13 +247,12 @@ The actor reads runtime input with `Actor.getInput()`. It does not read schema p
 
 Input fields:
 
-- `startUrl`, `location`, `latitude`, `longitude`, `radius_km`
-- `make`, `model`, `year`, `price`, `country`
+- `startUrl`
 - `results_wanted`, `max_pages`
 - `fetch_details`
 - `proxyConfiguration`
 
-The single schema prefill and the matching default are on `startUrl`. The default URL is the canonical car search without a make or country filter, so structured filters do not inherit an unrelated constraint.
+The single schema prefill and the matching default are on `startUrl`. The default URL is the canonical car search without a make or country filter; all filters come from the user-provided URL. Legacy filter input keys are accepted for compatibility but ignored with a warning, so older tasks do not fail input validation.
 
 Local testing uses `storage/key_value_stores/default/INPUT.json`. That file is local only and is not read by cloud runs.
 
@@ -279,4 +279,4 @@ Run summary | saved=60/60 | pages=3 | stop_reason=result_target_reached
 Unique listing IDs: 60
 ```
 
-A live location run with `location: "Berlin"`, `make: "BMW"`, and `radius_km: 50` returned listings in Schorfheide, Berlin, and Teltow.
+A live radius run with a Berlin `ll`/`rd` search URL and the BMW make filter returned listings in Schorfheide, Berlin, and Teltow.

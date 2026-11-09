@@ -1,16 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { getMobileDeMakeId, MOBILE_DE_MAKE_IDS, normalizeMakeLookupKey } from '../src/mobile-de-makes.js';
 import {
-    getMobileDeMakeId,
-    MOBILE_DE_MAKE_IDS,
-    normalizeMakeLookupKey,
-    requireMobileDeMakeId,
-} from '../src/mobile-de-makes.js';
-import {
-    applyLocationFilter,
     assertSearchUrlFiltersPreserved,
-    buildBaseSearchUrlCandidates,
     getExactSearchFilterParameters,
     getListingFilterMismatchReason,
     getServerFilterMismatches,
@@ -38,57 +31,8 @@ test('normalizes case, accents, punctuation, spacing, and common aliases', () =>
     assert.equal(getMobileDeMakeId('3500'), '3500');
 });
 
-test('rejects unknown text instead of creating a broad userInput search', () => {
+test('leaves unknown make text out of the exact make filter', () => {
     assert.equal(getMobileDeMakeId('not-a-mobile-de-make'), undefined);
-    assert.throws(() => requireMobileDeMakeId('not-a-mobile-de-make'), /Unknown Mobile\.de make/);
-});
-
-test('builds one exact URL from all structured filters without startUrl', () => {
-    const [{ url }] = buildBaseSearchUrlCandidates({
-        filters: {
-            make: 'BMW',
-            model: '10',
-            year: '2020:2024',
-            price: '10000:30000',
-            country: 'DE',
-        },
-    });
-    const parsed = new URL(url);
-
-    assert.equal(parsed.hostname, 'suchen.mobile.de');
-    assert.equal(parsed.searchParams.get('ms'), '3500;10;;');
-    assert.equal(parsed.searchParams.get('fr'), '2020:2024');
-    assert.equal(parsed.searchParams.get('p'), '10000:30000');
-    assert.equal(parsed.searchParams.get('cn'), 'DE');
-    assert.equal(parsed.searchParams.get('userInput'), null);
-    assert.equal(parsed.searchParams.get('pageNumber'), null);
-});
-
-test('applies a resolved location radius without touching other filters', () => {
-    const url = applyLocationFilter('https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B', {
-        latitude: 52.5321914,
-        longitude: 13.3845571,
-        radiusKm: 50,
-        label: '10115, Mitte, Berlin',
-    });
-    const parsed = new URL(url);
-
-    assert.equal(parsed.searchParams.get('ms'), '3500;;;');
-    assert.equal(parsed.searchParams.get('ll'), '52.532191,13.384557');
-    assert.equal(parsed.searchParams.get('rd'), '50');
-    assert.equal(parsed.searchParams.get('gn'), '10115, Mitte, Berlin');
-});
-
-test('rejects an invalid location radius', () => {
-    assert.throws(
-        () =>
-            applyLocationFilter('https://suchen.mobile.de/fahrzeuge/search.html', {
-                latitude: 52.5,
-                longitude: 13.4,
-                radiusKm: 501,
-            }),
-        /radius_km/,
-    );
 });
 
 test('converts a legacy exact text URL into the numeric make filter', () => {
@@ -101,14 +45,6 @@ test('converts a legacy exact text URL into the numeric make filter', () => {
     assert.equal(parsed.searchParams.get('ms'), '9000;;;');
     assert.equal(parsed.searchParams.get('userInput'), null);
     assert.equal(parsed.searchParams.get('pageNumber'), null);
-});
-
-test('keeps an exact make from startUrl when only model is supplied', () => {
-    const normalized = normalizeSearchUrl(
-        'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B&s=Car&vc=Car',
-        { model: '10' },
-    );
-    assert.equal(new URL(normalized).searchParams.get('ms'), '3500;10;;');
 });
 
 test('adds only pageNumber during pagination', () => {
@@ -154,6 +90,34 @@ test('detects a pagination response for the wrong page', () => {
         searchUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?pageNumber=3',
     });
     assert.ok(problems.some((problem) => problem.includes('requested page 3')));
+});
+
+test('accepts echoed year and price ranges', () => {
+    const problems = getServerFilterMismatches({
+        searchResults: {
+            page: 1,
+            filters: { fr: { min: '2020', max: '2024' }, p: { min: '10000', max: '30000' } },
+        },
+        searchUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?fr=2020%3A2024&p=10000%3A30000',
+    });
+    assert.deepEqual(problems, []);
+});
+
+test('accepts the single-value price echo shape', () => {
+    const problems = getServerFilterMismatches({
+        searchResults: { page: 1, filters: { p: { min: '20000' } } },
+        searchUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?p=20000',
+    });
+    assert.deepEqual(problems, []);
+});
+
+test('detects a response that ignored the year and price filters', () => {
+    const problems = getServerFilterMismatches({
+        searchResults: { page: 1, filters: { fr: { min: '', max: '' }, p: { min: '', max: '' } } },
+        searchUrl: 'https://suchen.mobile.de/fahrzeuge/search.html?fr=2020%3A2024&p=10000%3A30000',
+    });
+    assert.ok(problems.some((problem) => problem.includes('requested year 2020:2024 was not applied')));
+    assert.ok(problems.some((problem) => problem.includes('requested price 10000:30000 was not applied')));
 });
 
 test('filters a listing outside the requested year and price range', () => {
