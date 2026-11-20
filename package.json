@@ -1,6 +1,6 @@
 {
     "name": "mobile-de-vehicle-scraper",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "description": "Extract vehicle listings from Mobile.de search result pages with exact filters, location radius, and optional full details.",
     "type": "module",
     "dependencies": {

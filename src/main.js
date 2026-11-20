@@ -142,34 +142,27 @@ await Actor.main(async () => {
 
     const usesUnblocker = getProxyGroups(effectiveProxyConfig).includes('UNBLOCKER');
 
-    // When the run has no proxy and Mobile.de blocks the caller's IP, retry the
-    // exhausted request ladder through Apify Proxy once instead of failing.
+    // Mobile.de answers direct requests with an Akamai 403. The Apify UNBLOCKER
+    // proxy renders the page and is the only transport that returns listings.
     const escalateProxy = async () => {
         if (!Actor.isAtHome()) return undefined;
-        for (const group of ['RESIDENTIAL', 'DATACENTER']) {
-            let candidate;
-            try {
-                candidate = await Actor.createProxyConfiguration({
-                    useApifyProxy: true,
-                    groups: [group],
-                    countryCode: 'DE',
-                    checkAccess: true,
-                });
-            } catch (error) {
-                log.debug(`Apify ${group} proxy is unavailable | ${error.message}`);
-                continue;
-            }
-            if (!candidate) continue;
-            try {
-                await candidate.newUrl('probe');
-            } catch (error) {
-                log.debug(`Apify ${group} proxy could not open a session | ${error.message}`);
-                continue;
-            }
-            log.warning(`Direct Mobile.de requests were blocked; continuing with the Apify ${group} proxy.`);
-            return { proxyConfiguration: candidate, usesUnblocker: group === 'RESIDENTIAL' };
+        let candidate;
+        try {
+            candidate = await Actor.createProxyConfiguration({
+                useApifyProxy: true,
+                apifyProxyGroups: ['UNBLOCKER'],
+                checkAccess: true,
+            });
+        } catch (error) {
+            throw new Error(
+                `Mobile.de blocks direct requests and the Apify UNBLOCKER proxy is unavailable (${error.message}). Enable UNBLOCKER on this Apify account or configure a working proxy.`,
+            );
         }
-        return undefined;
+        if (!candidate) {
+            throw new Error('Mobile.de blocks direct requests and the Apify UNBLOCKER proxy is unavailable.');
+        }
+        log.warning('Direct Mobile.de requests were blocked; continuing with the Apify UNBLOCKER proxy.');
+        return { proxyConfiguration: candidate, usesUnblocker: true };
     };
 
     const client = createMobileDeClient({
@@ -181,8 +174,12 @@ await Actor.main(async () => {
         minRemainingRunTimeMs: RUN_TIMEOUT_BUFFER_MS,
     });
 
+    let proxyLabel = 'direct';
+    if (proxyConfiguration) {
+        proxyLabel = usesUnblocker ? 'unblocker' : 'custom';
+    }
     log.info(
-        `Start run | target=${resultsWanted} | max_pages=${maxPages} | details=${fetchDetails} | proxy=${proxyConfiguration ? 'enabled' : 'direct'} | source=${startUrl ? 'search-url' : 'default'}`,
+        `Start run | target=${resultsWanted} | max_pages=${maxPages} | details=${fetchDetails} | proxy=${proxyLabel} | source=${startUrl ? 'search-url' : 'default'}`,
     );
 
     const seenListingIds = new Set();

@@ -1,34 +1,20 @@
 import { log } from 'apify';
 import { Impit } from 'impit';
 
-export const SEARCH_PATH = '/consumer/api/search/srp';
-export const DETAIL_PATH = '/consumer/api/search/vip';
-
-// These hosts returned the same JSON payload in live probing. The search
-// hosts suchen.mobile.de and m.mobile.de answer the same paths with an Akamai
-// 403, so they are not part of the ladder.
-export const API_HOSTS = ['www.mobile.de', 'api.mobile.de', 'consumer.mobile.de'];
-
-export const HEADER_PROFILES = [
-    { name: 'consumer-webapp', client: 'de.mobile.consumer-webapp', browserContext: true },
-    { name: 'consumer-app', client: 'de.mobile.consumer-app', browserContext: true },
-    { name: 'mobile-webapp', client: 'de.mobile.webapp', browserContext: false },
-    { name: 'no-client-header', client: undefined, browserContext: false },
-];
-
-export const BROWSER_PROFILES = ['chrome', 'chrome151', 'chrome142', 'chrome136', 'ios18', 'firefox144', 'firefox135'];
-
-const BASE_HEADERS = {
-    Accept: 'application/json, text/plain, */*',
-    'Accept-Language': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
-};
-
+// The JSON endpoints /consumer/api/search/{srp,vip} were retired in November 2026
+// and now answer 403 for every client. Listings are rendered into the SSR page
+// as an RSC payload, so the actor reads the page and extracts that payload.
 const RETRYABLE_KINDS = new Set(['rate_limited', 'server_error', 'network', 'timeout']);
-const ROTATE_KINDS = new Set(['blocked', 'challenge', 'rate_limited', 'server_error', 'network', 'timeout']);
-const SEARCH_STRATEGY_LIMIT = 10;
-const DETAIL_STRATEGY_LIMIT = 8;
-const ATTEMPTS_PER_STRATEGY = 2;
+const ATTEMPTS_PER_REQUEST = 3;
 const DETAIL_FAILURE_LIMIT = 6;
+const RESULTS_PER_PAGE = 20;
+const MAX_PAGES = 50;
+
+const NAVIGATION_HEADERS = {
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Upgrade-Insecure-Requests': '1',
+};
 
 const sleep = (ms) =>
     new Promise((resolve) => {
@@ -39,12 +25,6 @@ const toFiniteNumber = (value) => {
     if (value === null || value === undefined || value === '') return undefined;
     const number = Number(value);
     return Number.isFinite(number) ? number : undefined;
-};
-
-const toText = (value) => {
-    if (typeof value === 'string' && value.trim()) return value.trim();
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-    return undefined;
 };
 
 export class MobileDeApiError extends Error {
@@ -64,222 +44,172 @@ const makeTimeoutError = () =>
         code: 'ACTOR_TIMEOUT_APPROACHING',
     });
 
-const tryParseJson = (text) => {
-    if (typeof text !== 'string' || !text.trim()) return undefined;
-    try {
-        return JSON.parse(text);
-    } catch {
-        return undefined;
-    }
+const backoffMs = (attempt) => {
+    const base = 1000 * 2 ** (attempt - 1);
+    return Math.min(base + Math.floor(Math.random() * 500), 8000);
 };
 
-export const readApiError = (payload) => {
-    if (!payload || typeof payload !== 'object') return undefined;
-    if (Array.isArray(payload.errors) && payload.errors.length) {
-        const details = [];
-        for (const entry of payload.errors) {
-            for (const part of [
-                toText(entry?.key),
-                toText(entry?.message),
-                ...(Array.isArray(entry?.args) ? entry.args.map((arg) => toText(arg)) : [toText(entry?.args)]),
-            ]) {
-                if (part && !details.includes(part)) details.push(part);
+/**
+ * Next.js streams the server payload as `self.__next_f.push([1,"..."])` chunks.
+ * Decoding every argument and joining them yields the RSC flight text that
+ * contains the listing objects.
+ */
+export const decodeNextFlight = (html) => {
+    if (typeof html !== 'string' || !html) return '';
+    const chunkRe = /self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g;
+    let flight = '';
+    for (const match of html.matchAll(chunkRe)) {
+        try {
+            flight += JSON.parse(match[1]);
+        } catch {
+            // A truncated chunk cannot be recovered; skip it.
+        }
+    }
+    return flight;
+};
+
+const extractObjectAt = (text, start) => {
+    if (start < 0 || text[start] !== '{') return undefined;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+        const char = text[index];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (char === '\\') escaped = true;
+            else if (char === '"') inString = false;
+            continue;
+        }
+        if (char === '"') {
+            inString = true;
+        } else if (char === '{') {
+            depth += 1;
+        } else if (char === '}') {
+            depth -= 1;
+            if (depth === 0) {
+                try {
+                    return JSON.parse(text.slice(start, index + 1));
+                } catch {
+                    return undefined;
+                }
             }
         }
-        return details.length ? details.join(', ') : 'API returned an error payload';
-    }
-    const singleError = payload.error;
-    if (typeof singleError === 'string' && singleError.trim()) return singleError.trim();
-    if (singleError && typeof singleError === 'object') {
-        return toText(singleError.message) || toText(singleError.key) || 'API returned an error payload';
     }
     return undefined;
 };
 
-const normalizeSearchResults = (value, fallbackFilters) => {
-    let items;
-    if (Array.isArray(value.items)) items = value.items;
-    else if (Array.isArray(value.listings)) items = value.listings;
-    else if (Array.isArray(value.ads)) items = value.ads;
-    if (!items) return undefined;
-
-    const page = toFiniteNumber(value.page ?? value.currentPage ?? value.pageNumber);
-    const numPages = toFiniteNumber(value.numPages ?? value.totalPages ?? value.maxPages);
-    let hasNextPage = typeof value.hasNextPage === 'boolean' ? value.hasNextPage : undefined;
-    if (hasNextPage === undefined && page !== undefined && numPages !== undefined) {
-        hasNextPage = page < numPages;
+const findObjects = (flight, marker, predicate) => {
+    const found = [];
+    let index = flight.indexOf(marker);
+    while (index >= 0) {
+        const start = index + marker.length;
+        if (flight[start] === '{') {
+            const parsed = extractObjectAt(flight, start);
+            if (parsed && predicate(parsed)) found.push(parsed);
+        }
+        index = flight.indexOf(marker, index + marker.length);
     }
+    return found;
+};
 
-    const filters = [value.filters, fallbackFilters].find((entry) => entry && typeof entry === 'object');
+// RSC stores long text in a referenced row: "htmlDescription":"$76" -> "\n76:T<len>,<text>".
+const resolveFlightText = (flight, value) => {
+    const reference = typeof value === 'string' ? value.match(/^\$([0-9a-f]+)$/i) : undefined;
+    if (!reference) return value;
+    const needle = `${reference[1]}:T`;
+    let row = flight.indexOf(needle);
+    while (row > 0 && flight[row - 1] !== '\n') row = flight.indexOf(needle, row + 1);
+    if (row < 0) return undefined;
+    const comma = flight.indexOf(',', row + needle.length);
+    if (comma < 0) return undefined;
+    let end = flight.length;
+    const nextRow = /\n[0-9a-f]+:/gi;
+    nextRow.lastIndex = comma + 1;
+    const next = nextRow.exec(flight);
+    if (next) end = next.index;
+    return flight.slice(comma + 1, end).trim();
+};
+
+export const extractSearchResultsFromHtml = (html) => {
+    const flight = decodeNextFlight(html);
+    if (!flight) return undefined;
+    const [searchResults] = findObjects(flight, '"searchResults":', (value) => Array.isArray(value.listings));
+    if (!searchResults) return undefined;
+
+    const page = toFiniteNumber(searchResults.pageNumber) ?? 1;
+    const total = toFiniteNumber(searchResults.numResultsTotal);
+    const numPages =
+        total === undefined ? undefined : Math.min(MAX_PAGES, Math.max(1, Math.ceil(total / RESULTS_PER_PAGE)));
 
     return {
-        items,
+        items: searchResults.listings,
         page,
         numPages,
-        hasNextPage,
-        searchId: toText(value.searchId),
-        total: toFiniteNumber(value.numResultsTotal ?? value.total ?? value.totalResults ?? value.numResults),
-        filters,
+        hasNextPage: numPages === undefined ? undefined : page < numPages,
+        searchId: typeof searchResults.searchId === 'string' ? searchResults.searchId : undefined,
+        total,
+        // The SSR page does not echo the applied filters.
+        filters: undefined,
     };
 };
 
-export const extractSearchResults = (payload) => {
-    if (!payload || typeof payload !== 'object') return undefined;
-    const candidates = [
-        payload.searchResults,
-        payload.searchResult,
-        payload.srp?.data?.searchResults,
-        payload.data?.srp?.data?.searchResults,
-        payload.data?.searchResults,
-        payload.data,
-        payload.results,
-        payload,
-    ];
-    for (const candidate of candidates) {
-        if (!candidate || typeof candidate !== 'object') continue;
-        // Mobile.de echoes the applied filters next to searchResults, not inside it.
-        const normalized = normalizeSearchResults(candidate, payload.filters);
-        if (normalized) return normalized;
-    }
-    return undefined;
-};
+export const extractDetailAdFromHtml = (html) => {
+    const flight = decodeNextFlight(html);
+    if (!flight) return undefined;
+    const [listing] = findObjects(
+        flight,
+        '"listing":',
+        (value) => Array.isArray(value.images) && Array.isArray(value.attributes),
+    );
+    if (!listing) return undefined;
 
-export const extractDetailAd = (payload) => {
-    if (!payload || typeof payload !== 'object') return undefined;
-    const candidates = [payload.ad, payload.listing, payload.data?.ad, payload.data?.listing, payload.data, payload];
-    for (const candidate of candidates) {
-        if (!candidate || typeof candidate !== 'object') continue;
-        const hasIdentity = toText(candidate.id) || toText(candidate.title);
-        const hasDetailFields =
-            Array.isArray(candidate.galleryImages) ||
-            Array.isArray(candidate.attributes) ||
-            typeof candidate.htmlDescription === 'string';
-        if (hasIdentity && hasDetailFields) return candidate;
-    }
-    return undefined;
-};
-
-const buildHeaders = (profile) => {
-    const headers = { ...BASE_HEADERS };
-    if (profile.client) headers['x-mobile-client'] = profile.client;
-    if (profile.browserContext) {
-        headers.Origin = 'https://www.mobile.de';
-        headers.Referer = 'https://www.mobile.de/';
-    }
-    return headers;
-};
-
-export const buildApiUrl = (host, path, searchUrl) => `https://${host}${path}?url=${encodeURIComponent(searchUrl)}`;
-
-const parseRetryAfterMs = (response) => {
-    const raw = response?.headers?.get?.('retry-after');
-    if (!raw) return undefined;
-    const seconds = Number(raw);
-    if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 10000);
-    const dateMs = Date.parse(raw);
-    if (Number.isFinite(dateMs)) return Math.min(Math.max(dateMs - Date.now(), 0), 10000);
-    return undefined;
-};
-
-const backoffMs = (attempt) => {
-    const base = 400 * 2 ** (attempt - 1);
-    return Math.min(base + Math.floor(Math.random() * 300), 6000);
-};
-
-const buildStrategyLadder = (kind, preferredKey) => {
-    const ladder = [];
-    const seen = new Set();
-    const push = (host, header, browser) => {
-        const key = `${host}|${header.name}|${browser}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        ladder.push({ host, header, browser, key });
+    return {
+        ...listing,
+        contactInfo: listing.contact,
+        galleryImages: listing.images.map((image) => ({ src: image?.uri })).filter((image) => image.src),
+        ogImage: listing.images[0]?.uri ? { src: listing.images[0].uri } : undefined,
+        htmlDescription: resolveFlightText(flight, listing.htmlDescription),
     };
-
-    for (const browser of BROWSER_PROFILES.slice(0, 5)) {
-        push(API_HOSTS[0], HEADER_PROFILES[0], browser);
-    }
-    push(API_HOSTS[0], HEADER_PROFILES[1], BROWSER_PROFILES[1]);
-    push(API_HOSTS[1], HEADER_PROFILES[0], BROWSER_PROFILES[0]);
-    push(API_HOSTS[2], HEADER_PROFILES[0], BROWSER_PROFILES[0]);
-    push(API_HOSTS[0], HEADER_PROFILES[2], BROWSER_PROFILES[2]);
-    push(API_HOSTS[0], HEADER_PROFILES[3], BROWSER_PROFILES[3]);
-    push(API_HOSTS[1], HEADER_PROFILES[1], BROWSER_PROFILES[4]);
-    push(API_HOSTS[2], HEADER_PROFILES[2], BROWSER_PROFILES[5]);
-
-    const limit = kind === 'detail' ? DETAIL_STRATEGY_LIMIT : SEARCH_STRATEGY_LIMIT;
-    const limited = ladder.slice(0, limit);
-    if (!preferredKey) return limited;
-
-    const preferredIndex = limited.findIndex((entry) => entry.key === preferredKey);
-    if (preferredIndex <= 0) return limited;
-    const [preferred] = limited.splice(preferredIndex, 1);
-    return [preferred, ...limited];
-};
-
-const failureMessage = (failure, strategy) => {
-    const status = failure.status ? `HTTP ${failure.status}` : failure.kind;
-    const reason = failure.reason ? ` (${failure.reason})` : '';
-    return `${status}${reason} on ${strategy.host} with ${strategy.browser}`;
 };
 
 const evaluateResponse = ({ response, text, kind, validate }) => {
     if (response.status === 429) {
-        return {
-            failure: { kind: 'rate_limited', status: 429, retryAfterMs: parseRetryAfterMs(response) },
-        };
-    }
-    if (response.status >= 500) {
-        return { failure: { kind: 'server_error', status: response.status } };
-    }
-    if (response.status === 401 || response.status === 403) {
-        return { failure: { kind: 'blocked', status: response.status } };
-    }
-    if (!response.ok) {
-        const payload = tryParseJson(text);
+        const retryAfter = Number(response.headers?.get?.('retry-after'));
         return {
             failure: {
-                kind: 'http_error',
-                status: response.status,
-                reason: readApiError(payload),
+                kind: 'rate_limited',
+                status: 429,
+                retryAfterMs: Number.isFinite(retryAfter) ? Math.min(retryAfter * 1000, 10000) : undefined,
             },
         };
     }
+    if (response.status >= 500) return { failure: { kind: 'server_error', status: response.status } };
+    if (response.status === 401 || response.status === 403) return { failure: { kind: 'blocked', status: response.status } };
+    if (!response.ok) return { failure: { kind: 'http_error', status: response.status } };
 
-    const payload = tryParseJson(text);
-    if (!payload) {
-        // A 200 with HTML is an SPA fallback or an Akamai challenge page. The
-        // current session is tainted, so the next strategy must start fresh.
-        return { failure: { kind: 'challenge', status: response.status, reason: 'response was not JSON' } };
-    }
-
-    const apiError = readApiError(payload);
-    if (apiError) {
-        return { failure: { kind: 'invalid_body', status: response.status, reason: apiError } };
-    }
-
-    const data = kind === 'detail' ? extractDetailAd(payload) : extractSearchResults(payload);
+    const data =
+        kind === 'detail' ? extractDetailAdFromHtml(text) : extractSearchResultsFromHtml(text);
     if (!data) {
-        const expected = kind === 'detail' ? 'listing detail' : 'search results';
-        return {
-            failure: {
-                kind: 'invalid_body',
-                status: response.status,
-                reason: `response did not contain ${expected}`,
-            },
-        };
+        return { failure: { kind: 'invalid_body', status: response.status, reason: 'page did not contain listing data' } };
     }
 
     if (validate) {
         const problems = validate(data);
         if (problems.length) {
-            return {
-                failure: { kind: 'invalid_body', status: response.status, reason: problems.join('; ') },
-            };
+            return { failure: { kind: 'invalid_body', status: response.status, reason: problems.join('; ') } };
         }
     }
-
     return { data };
+};
+
+const describeFailure = (failure) => {
+    if (!failure) return 'unknown failure';
+    if (failure.kind === 'blocked') {
+        return `HTTP ${failure.status}. Mobile.de blocks direct requests; select the Apify UNBLOCKER proxy.`;
+    }
+    if (failure.kind === 'invalid_body') return failure.reason || 'page did not contain listing data';
+    return `${failure.kind}${failure.status ? ` (HTTP ${failure.status})` : ''}${failure.reason ? `: ${failure.reason}` : ''}`;
 };
 
 export const createMobileDeClient = ({
@@ -287,52 +217,41 @@ export const createMobileDeClient = ({
     usesUnblocker = false,
     escalateProxy,
     sessionPrefix,
-    requestTimeoutMs = 20000,
+    requestTimeoutMs = 240000,
     remainingRunTimeMs = () => Number.POSITIVE_INFINITY,
     minRemainingRunTimeMs = 30000,
 } = {}) => {
-    const clients = new Map();
-    const preferred = new Map();
+    let client;
     let activeProxyConfiguration = proxyConfiguration;
     let activeUsesUnblocker = usesUnblocker;
-    let proxyUrl;
-    let sessionCount = 0;
     let escalated = false;
     let detailFailureStreak = 0;
 
-    const rotateProxySession = async () => {
-        clients.clear();
-        proxyUrl = undefined;
-        if (!activeProxyConfiguration) return;
-        sessionCount += 1;
-        const sessionId = activeUsesUnblocker ? undefined : `${sessionPrefix}_${sessionCount}`;
-        const url = await activeProxyConfiguration.newUrl(sessionId);
-        if (typeof url !== 'string' || !url.trim()) {
-            throw new Error('The configured proxy did not return a usable request session.');
+    const getClient = async () => {
+        if (client) return client;
+        let proxyUrl;
+        if (activeProxyConfiguration) {
+            // Impit verifies TLS; the unblocker terminates TLS with its own certificate.
+            proxyUrl = await activeProxyConfiguration.newUrl(
+                activeUsesUnblocker ? undefined : `${sessionPrefix}_session`,
+            );
+            if (typeof proxyUrl !== 'string' || !proxyUrl.trim()) {
+                throw new Error('The configured proxy did not return a usable request session.');
+            }
         }
-        proxyUrl = url;
-    };
-
-    const getClient = (browser) => {
-        const key = `${browser}|${proxyUrl || 'direct'}`;
-        const existing = clients.get(key);
-        if (existing) return existing;
-        const client = new Impit({
-            browser,
+        client = new Impit({
             ...(proxyUrl ? { proxyUrl } : {}),
+            ...(activeUsesUnblocker ? { ignoreTlsErrors: true } : {}),
             timeout: requestTimeoutMs,
         });
-        clients.set(key, client);
         return client;
     };
 
-    const performRequest = async ({ strategy, kind, searchUrl, validate }) => {
-        const path = kind === 'detail' ? DETAIL_PATH : SEARCH_PATH;
-        const url = buildApiUrl(strategy.host, path, searchUrl);
+    const performRequest = async ({ url, kind, validate }) => {
         let response;
         try {
-            response = await getClient(strategy.browser).fetch(url, {
-                headers: buildHeaders(strategy.header),
+            response = await (await getClient()).fetch(url, {
+                headers: NAVIGATION_HEADERS,
                 timeout: requestTimeoutMs,
             });
         } catch (error) {
@@ -346,62 +265,26 @@ export const createMobileDeClient = ({
         } catch (error) {
             return { failure: { kind: 'network', reason: error?.message } };
         }
-
         return evaluateResponse({ response, text, kind, validate });
     };
 
-    const runLadder = async ({ kind, searchUrl, validate }) => {
-        if (activeProxyConfiguration && proxyUrl === undefined) {
-            await rotateProxySession();
-        }
-
-        const ladder = buildStrategyLadder(kind, preferred.get(kind));
-        const attemptsPerStrategy = kind === 'detail' ? 1 : ATTEMPTS_PER_STRATEGY;
+    const runRequest = async ({ kind, url, validate }) => {
         let lastFailure;
-        let lastStrategy;
         let attempts = 0;
-        let rotateNext = false;
-
-        for (let index = 0; index < ladder.length; index += 1) {
+        for (let attempt = 1; attempt <= ATTEMPTS_PER_REQUEST; attempt += 1) {
             if (remainingRunTimeMs() <= minRemainingRunTimeMs) throw makeTimeoutError();
+            attempts = attempt;
+            const result = await performRequest({ url, kind, validate });
+            if (result.data) return result.data;
 
-            const strategy = ladder[index];
-            if (index > 0 && rotateNext) {
-                await rotateProxySession();
-            }
-
-            for (let attempt = 1; attempt <= attemptsPerStrategy; attempt += 1) {
-                if (remainingRunTimeMs() <= minRemainingRunTimeMs) throw makeTimeoutError();
-                attempts += 1;
-                const result = await performRequest({ strategy, kind, searchUrl, validate });
-                if (result.data) {
-                    preferred.set(kind, strategy.key);
-                    return result.data;
-                }
-
-                lastFailure = result.failure;
-                lastStrategy = strategy;
-                rotateNext = ROTATE_KINDS.has(result.failure.kind);
-
-                if (!RETRYABLE_KINDS.has(result.failure.kind) || attempt >= attemptsPerStrategy) break;
-
-                const waitMs = result.failure.retryAfterMs ?? backoffMs(attempt);
-                log.debug(
-                    `Retrying ${kind} request | attempt ${attempt} | ${failureMessage(result.failure, strategy)}`,
-                );
-                await sleep(waitMs);
-            }
-
-            if (index < ladder.length - 1) {
-                log.debug(`Switching request strategy | ${failureMessage(lastFailure, lastStrategy)}`);
-            }
+            lastFailure = result.failure;
+            if (!RETRYABLE_KINDS.has(result.failure.kind) || attempt === ATTEMPTS_PER_REQUEST) break;
+            log.debug(
+                `Retrying ${kind} request | attempt ${attempt} | ${result.failure.kind}${result.failure.status ? ` ${result.failure.status}` : ''}`,
+            );
+            await sleep(result.failure.retryAfterMs ?? backoffMs(attempt));
         }
-
-        const message = `Unable to fetch Mobile.de ${kind} data after ${attempts} attempt(s). Last failure: ${failureMessage(
-            lastFailure || { kind: 'unknown' },
-            lastStrategy || { host: 'unknown', browser: 'unknown' },
-        )}`;
-        throw new MobileDeApiError(message, {
+        throw new MobileDeApiError(`Unable to fetch Mobile.de ${kind} page: ${describeFailure(lastFailure)}`, {
             kind: lastFailure?.kind,
             status: lastFailure?.status,
             attempts,
@@ -410,17 +293,15 @@ export const createMobileDeClient = ({
 
     const request = async (args) => {
         try {
-            return await runLadder(args);
+            return await runRequest(args);
         } catch (error) {
             if (error?.code === 'ACTOR_TIMEOUT_APPROACHING') throw error;
-
-            const failureKind = error instanceof MobileDeApiError ? error.kind : undefined;
             const canEscalate =
                 Boolean(escalateProxy) &&
                 !escalated &&
                 !activeProxyConfiguration &&
-                args.kind === 'search' &&
-                ROTATE_KINDS.has(failureKind) &&
+                error instanceof MobileDeApiError &&
+                error.kind === 'blocked' &&
                 remainingRunTimeMs() > minRemainingRunTimeMs;
             if (!canEscalate) throw error;
 
@@ -436,19 +317,17 @@ export const createMobileDeClient = ({
 
             activeProxyConfiguration = escalation.proxyConfiguration;
             activeUsesUnblocker = Boolean(escalation.usesUnblocker);
-            clients.clear();
-            proxyUrl = undefined;
-            preferred.delete(args.kind);
-            return runLadder(args);
+            client = undefined;
+            return runRequest(args);
         }
     };
 
     return {
-        fetchSearch: ({ searchUrl, validate }) => request({ kind: 'search', searchUrl, validate }),
+        fetchSearch: ({ searchUrl, validate }) => request({ kind: 'search', url: searchUrl, validate }),
         fetchDetail: async ({ listingUrl }) => {
             if (detailFailureStreak >= DETAIL_FAILURE_LIMIT) return undefined;
             try {
-                const detail = await request({ kind: 'detail', searchUrl: listingUrl });
+                const detail = await request({ kind: 'detail', url: listingUrl });
                 detailFailureStreak = 0;
                 return detail;
             } catch (error) {

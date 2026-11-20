@@ -42,10 +42,11 @@
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
-            "description": "Optional. Tested runs work without a proxy. If direct requests are blocked, the actor automatically retries through Apify Proxy (residential first, then datacenter, country DE). Set a proxy here to use it from the start.",
+            "description": "Mobile.de blocks direct requests with an Akamai 403, so this actor uses the Apify UNBLOCKER proxy by default. Keep the default unless you have your own proxy that can render the page.",
             "editor": "proxy",
             "default": {
-                "useApifyProxy": false
+                "useApifyProxy": true,
+                "apifyProxyGroups": ["UNBLOCKER"]
             }
         }
     },

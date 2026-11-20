@@ -214,32 +214,49 @@ The detail payload adds the description, 28 to 38 labeled attributes, 38 to 83 e
 
 ## Failure modes and recovery
 
-The actor was tested against these observed failures:
+The actor was re-tested on 2026-11-19 after the JSON endpoints stopped working:
 
-| Failure                    | Observed                                             | Recovery                                                                                                    |
-| -------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Akamai block               | 403 HTML on `suchen.mobile.de` and `m.mobile.de`     | Move to a known JSON host, rotate the session, then escalate to Apify Proxy if direct requests stay blocked |
-| SPA fallback               | 200 HTML on unknown paths                            | Reject non-JSON, rotate the session, retry another strategy                                                 |
-| Android fingerprint block  | 403 on okhttp profiles                               | Skip okhttp profiles, use verified ones                                                                     |
-| Rate limit or server error | 429 or 5xx                                           | Bounded retry with `Retry-After` or backoff                                                                 |
-| Network timeout            | Request timeout                                      | Retry once, then switch profile and session                                                                 |
-| Filter ignored             | Response `filters` does not echo the request         | Reject the page and retry                                                                                   |
-| Wrong page                 | `searchResults.page` differs from the requested page | Reject the page and retry                                                                                   |
-| Detail unavailable         | Detail request fails                                 | Keep the search record, log one page-level warning, and skip details after six consecutive detail failures  |
+| Failure                    | Observed                                                          | Recovery                                                                  |
+| -------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Retired JSON endpoint      | `403` on `/consumer/api/search/{srp,vip}` for every client        | Do not call it; read the SSR search page instead                          |
+| Akamai block on HTML       | `403 Access denied` for direct, residential, and headless clients | Use the Apify UNBLOCKER proxy, which renders the page                      |
+| Missing listing payload    | HTML without an RSC listing object                                | Reject the page, retry a few times, then skip it                          |
+| Rate limit or server error | `429` or `5xx`                                                    | Bounded retry with `Retry-After` or backoff                               |
+| Network timeout            | Request timeout                                                   | Retry with backoff                                                        |
+| Wrong page                 | `searchResults.pageNumber` differs from the requested page        | Reject the page and retry                                                 |
+| Detail unavailable         | Detail request fails                                              | Keep the search record, log one page-level warning, skip details after six consecutive failures |
 
-The request ladder is bounded. It tries the primary combination, other verified browser profiles, alternate client headers, and alternate JSON hosts. A fresh proxy session is requested only when a blocked, rate-limited, server, or network failure occurs. A successful combination is remembered and tried first for later pages. When the run has no proxy configured and the whole direct ladder is blocked, the actor creates an Apify Proxy configuration (RESIDENTIAL first, then DATACENTER, country DE) and retries the ladder once. A single failed page no longer ends a run that already has data: the actor moves on to the next page and reports the skipped pages in the summary.
+The request path is bounded: three attempts per page, `403` fails immediately with a message that names the UNBLOCKER proxy, and a page that still fails is skipped so the rest of the run can continue. A successful page is parsed from the React Server Components payload; no guessed endpoints are used.
 
 ## Rejected approaches
 
-| Approach                                                    | Why rejected                                  |
-| ----------------------------------------------------------- | --------------------------------------------- |
-| Scrape `suchen.mobile.de` or `m.mobile.de` HTML             | 403 Akamai HTML for direct requests           |
-| Scrape `www.mobile.de` listing pages                        | 403 Access denied                             |
-| Guess detail endpoints such as `/consumer/api/vehicle/<id>` | All returned SPA HTML, not JSON               |
-| Use okhttp profiles for an Android app request              | 403 for every okhttp profile                  |
-| Use `gn=Berlin` for location                                | Ignored by the search endpoint                |
-| Use `zip` and `rad` for location                            | Ignored by the search endpoint                |
-| Parse `__NEXT_DATA__`                                       | No such payload on the blocked HTML responses |
+| Approach                                               | Why rejected                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `/consumer/api/search/srp` and `/vip`                  | Retired: `403` even in a warm browser session                           |
+| `/consumer/next/api/search/{srp,listings,results,...}` | `404`; only `count` exists and it returns a number, not listings        |
+| `https://www.mobile.de/fahrzeuge/search.html`          | `403` Access denied for every non-browser client                        |
+| Direct or residential-proxy HTML requests              | `403` Access denied with a Chrome TLS profile                           |
+| Headless Chrome navigation                             | `403` Access denied, not a solvable JavaScript challenge                |
+| `__NEXT_DATA__`                                        | Not present; the listing data is in `self.__next_f` flight chunks       |
+| Parsing the SSR page as JSON                           | The payload is escaped RSC text, not a JSON document                    |
+| Apify UNBLOCKER for every request                      | Works, but a rendered page takes 10 to 60 seconds; keep requests low    |
+
+## 2026-11-19 contract change
+
+The previous JSON sources were retired. Verified with plain HTTP, a Chrome TLS profile, a German residential proxy, and a headless browser:
+
+| Request                                                             | Result                                                    |
+| ------------------------------------------------------------------- | --------------------------------------------------------- |
+| `GET www.mobile.de/consumer/api/search/srp?url=...`                 | `403` (all clients)                                       |
+| `GET www.mobile.de/consumer/api/search/vip?url=...`                 | `403` (all clients)                                       |
+| `GET www.mobile.de/consumer/next/api/search/count?...`              | `200` JSON number                                         |
+| `GET suchen.mobile.de/fahrzeuge/search.html?...` (direct)           | `403` Access denied                                       |
+| `GET suchen.mobile.de/fahrzeuge/search.html?...` (residential)      | `403` Access denied                                       |
+| `GET suchen.mobile.de/fahrzeuge/search.html?...` (headless Chrome)  | `403` Access denied                                       |
+| `GET suchen.mobile.de/fahrzeuge/search.html?...` (Apify UNBLOCKER)  | `200`, 1.18 MB, RSC payload with `searchResults.listings` |
+| `GET suchen.mobile.de/fahrzeuge/details.html?id=...` (UNBLOCKER)    | `200`, RSC payload with a `listing` object                |
+
+The listing model is unchanged: `id`, `attr`, `price.grs.amount`, `make.localized`, `model.localized`, `numImages`, `sellerId`, and so on. Details now arrive as `listing` with `attributes`, `images[].uri`, `contact`, `features`, and `htmlDescription` as an RSC text reference.
 
 ## Current actor contract
 
@@ -252,11 +269,21 @@ Input fields:
 - `fetch_details`
 - `proxyConfiguration`
 
-The single schema prefill and the matching default are on `startUrl`. The default URL is the canonical car search without a make or country filter; all filters come from the user-provided URL. Legacy filter input keys are accepted for compatibility but ignored with a warning, so older tasks do not fail input validation.
+The single schema prefill and the matching default are on `startUrl`. The default URL is the canonical car search without a make or country filter; all filters come from the user-provided URL. The default `proxyConfiguration` selects the Apify UNBLOCKER proxy because direct requests are blocked. Legacy filter input keys are accepted for compatibility but ignored with a warning, so older tasks do not fail input validation.
 
 Local testing uses `storage/key_value_stores/default/INPUT.json`. That file is local only and is not read by cloud runs.
 
 ## Verification run
+
+Verified on 2026-11-19 through the Apify UNBLOCKER proxy with the production code path:
+
+```text
+search  | page=1 | numPages=50 | items=24 | 17.7 s
+map     | listing_id=453830144 | title=BMW X6 M50 | price=58900 | valid=true
+detail  | detail_fetched=true | images=50 | features=85 | description=21586 chars | 11.0 s
+```
+
+Earlier verification of the retired JSON sources (kept for history):
 
 A live local run with `fetch_details` enabled produced:
 

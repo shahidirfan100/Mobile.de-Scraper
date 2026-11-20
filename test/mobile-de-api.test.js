@@ -1,89 +1,60 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildApiUrl, extractDetailAd, extractSearchResults, readApiError } from '../src/mobile-de-api.js';
+import {
+    decodeNextFlight,
+    extractDetailAdFromHtml,
+    extractSearchResultsFromHtml,
+} from '../src/mobile-de-api.js';
 
-const searchUrl = 'https://suchen.mobile.de/fahrzeuge/search.html?ms=3500%3B%3B%3B';
+const rscHtml = (...rows) =>
+    rows.map((row) => `<script>self.__next_f.push([1,${JSON.stringify(row)}])</script>`).join('');
 
-test('builds the encoded API URL for a search page', () => {
-    assert.equal(
-        buildApiUrl('www.mobile.de', '/consumer/api/search/srp', searchUrl),
-        `https://www.mobile.de/consumer/api/search/srp?url=${encodeURIComponent(searchUrl)}`,
+test('joins the Next.js flight chunks', () => {
+    const html = rscHtml('1:"hello"', '2:" world"');
+    assert.equal(decodeNextFlight(html), '1:"hello"2:" world"');
+});
+
+test('extracts search listings from the SSR flight payload', () => {
+    const html = rscHtml(
+        '85:["$",null,{"searchResults":{"numResultsTotal":100,"listings":[{"id":1,"attr":{},"make":{"localized":"BMW"}}],"searchId":"abc","pageNumber":2}}]',
     );
-});
-
-test('reads search results from the primary response shape', () => {
-    const results = extractSearchResults({
-        searchResults: {
-            page: 2,
-            numPages: 50,
-            hasNextPage: true,
-            searchId: 'abc',
-            filters: { ms: [{ make: '3500' }] },
-            items: [{ id: 1 }, { id: 2 }],
-        },
-    });
+    const results = extractSearchResultsFromHtml(html);
     assert.equal(results.page, 2);
-    assert.equal(results.numPages, 50);
-    assert.equal(results.hasNextPage, true);
-    assert.equal(results.searchId, 'abc');
-    assert.equal(results.items.length, 2);
-    assert.deepEqual(results.filters.ms, [{ make: '3500' }]);
-});
-
-test('reads search results from a nested data envelope', () => {
-    const results = extractSearchResults({
-        data: { searchResults: { total: 100, currentPage: 1, maxPages: 5, ads: [{ id: 9 }] } },
-    });
-    assert.equal(results.page, 1);
     assert.equal(results.numPages, 5);
     assert.equal(results.hasNextPage, true);
+    assert.equal(results.searchId, 'abc');
+    assert.equal(results.total, 100);
     assert.equal(results.items.length, 1);
 });
 
-test('reads the applied filters echoed next to searchResults', () => {
-    const results = extractSearchResults({
-        filters: { ms: [{ make: '3500' }], location: { country: 'DE' } },
-        searchResults: { page: 1, numPages: 1, hasNextPage: false, items: [] },
-    });
-    assert.deepEqual(results.filters.ms, [{ make: '3500' }]);
-    assert.equal(results.filters.location.country, 'DE');
-});
-
-test('accepts an empty result page', () => {
-    const results = extractSearchResults({ searchResults: { page: 1, numPages: 1, hasNextPage: false, items: [] } });
-    assert.deepEqual(results.items, []);
+test('ignores tracking arrays that reuse the searchResults key', () => {
+    const html = rscHtml(
+        '1:["$",null,{"searchResults":[{"id":"54588315030528"}]}]',
+        '2:["$",null,{"searchResults":{"numResultsTotal":20,"listings":[{"id":2}],"pageNumber":1}}]',
+    );
+    const results = extractSearchResultsFromHtml(html);
+    assert.equal(results.items.length, 1);
+    assert.equal(results.items[0].id, 2);
     assert.equal(results.hasNextPage, false);
 });
 
-test('returns undefined for HTML or unrelated JSON', () => {
-    assert.equal(extractSearchResults({ advertisingConfig: {} }), undefined);
-    assert.equal(extractSearchResults('<html></html>'), undefined);
+test('returns undefined for a blocked page', () => {
+    assert.equal(extractSearchResultsFromHtml('<html>Access denied</html>'), undefined);
 });
 
-test('reads an API error payload', () => {
-    assert.equal(
-        readApiError({ errors: [{ key: '400', args: ['Missing or invalid client header'] }] }),
-        '400, Missing or invalid client header',
+test('extracts a detail listing and resolves the description reference', () => {
+    const html = rscHtml(
+        '1:["$",null,{"eventScope":"page-vip","listing":{"id":9,"title":"BMW X1","images":[{"uri":"img.classistatic.de/a.jpg"}],"attributes":[{"label":"Farbe","value":"Schwarz"}],"contact":{"name":"Dealer"},"htmlDescription":"$76"}}]',
+        '\n76:T20,<b>Beschreibung</b>',
     );
-    assert.equal(readApiError({ error: 'Not found' }), 'Not found');
-    assert.equal(readApiError({}), undefined);
+    const ad = extractDetailAdFromHtml(html);
+    assert.equal(ad.id, 9);
+    assert.equal(ad.contactInfo.name, 'Dealer');
+    assert.deepEqual(ad.galleryImages, [{ src: 'img.classistatic.de/a.jpg' }]);
+    assert.equal(ad.htmlDescription, '<b>Beschreibung</b>');
 });
 
-test('reads a listing detail payload', () => {
-    const ad = extractDetailAd({
-        ad: {
-            id: 459169843,
-            title: 'BMW X1',
-            htmlDescription: '<p>Text</p>',
-            galleryImages: [],
-            attributes: [],
-        },
-    });
-    assert.equal(ad.id, 459169843);
-});
-
-test('rejects a detail payload without listing fields', () => {
-    assert.equal(extractDetailAd({ ad: { title: 'BMW X1' } }), undefined);
-    assert.equal(extractDetailAd({ data: { unrelated: true } }), undefined);
+test('returns undefined for a detail page without listing data', () => {
+    assert.equal(extractDetailAdFromHtml(rscHtml('1:["$",null,{}]')), undefined);
 });

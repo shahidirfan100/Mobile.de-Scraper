@@ -12,7 +12,7 @@ Use the dataset for automotive market research, price comparison, dealer invento
 - **Seller and location information** - Capture dealer or private-seller labels, seller names, ratings, phone numbers when published, city, postal code, country, address, and coordinates.
 - **Inventory monitoring** - Schedule repeat runs and compare prices, mileage, seller information, and available listings over time.
 - **Clean records** - Duplicate listings are removed, filter mismatches are skipped, and fields that Mobile.de does not publish are omitted from the record.
-- **Recovery on blocked pages** - The actor retries a blocked page with a fresh session and an alternate request profile. If direct requests stay blocked, it automatically switches to Apify Proxy and continues, so a temporary block does not fail the run.
+- **Recovery on blocked pages** - Mobile.de serves its search pages behind Akamai, which answers plain HTTP clients with `403`. The actor reads the page through the Apify UNBLOCKER proxy, so the run is not rejected at the edge.
 
 ## What data can you extract from Mobile.de?
 
@@ -119,7 +119,7 @@ Each dataset item represents one vehicle listing. The actor keeps a field when M
 
 The actor accepts Mobile.de hosts such as `suchen.mobile.de`, `www.mobile.de`, and `m.mobile.de`, then normalizes the request to the canonical `suchen.mobile.de` search page. Every filter in `startUrl` is preserved, including make, model, location radius, year, price, and country. The URL is the only source of search filters; the actor does not add filters of its own.
 
-The actor confirms that Mobile.de applied the requested make, country, location radius, page number, year, and price before it saves records. If a page ignores a filter or returns the wrong page, the actor retries with another request profile and fails clearly if the problem continues.
+The actor confirms the page number returned by Mobile.de before it saves records. Listings that fall outside the requested make, country, year, or price range in the URL are skipped. If Mobile.de keeps returning the wrong page, the request is retried and the actor fails with a clear message.
 
 ## Input Parameters
 
@@ -129,7 +129,7 @@ The actor confirms that Mobile.de applied the requested make, country, location 
 | `results_wanted`     | Integer | No       | `20`                      | Maximum number of listings to save. Accepted range is 1 to 2000.                                                                                                                                                                                       |
 | `max_pages`          | Integer | No       | `50`                      | Maximum result pages to scan. Accepted range is 1 to 50. The actor may raise a smaller value when more pages are needed for the requested result count.                                                                                                |
 | `fetch_details`      | Boolean | No       | `false`                   | Add description, features, detail attributes, full gallery, dealer address, and coordinates. Makes one extra request per listing.                                                                                                                      |
-| `proxyConfiguration` | Object  | No       | No proxy                  | Optional proxy settings. Tested runs work without a proxy. If direct requests are blocked, the actor automatically retries through Apify Proxy (residential first, then datacenter, country DE). Set a proxy here to control the proxy from the start. |
+| `proxyConfiguration` | Object  | No       | Apify UNBLOCKER           | Mobile.de answers direct requests with `403`, so the actor uses the Apify UNBLOCKER proxy by default. Keep the default unless you have your own proxy that can render the page.                                                                        |
 
 Legacy filter fields from older versions (`make`, `model`, `year`, `price`, `country`, `location`, `latitude`, `longitude`, `radius_km`) are accepted but ignored so existing tasks keep running; put every filter in `startUrl`.
 
@@ -306,7 +306,7 @@ Enable `fetch_details`. The actor then adds the seller description, equipment fe
 
 ### What happens when Mobile.de blocks a page?
 
-The actor retries the page with a fresh session and another verified request profile. If the whole direct ladder is blocked, it automatically switches to Apify Proxy and retries once. A page that still fails after that is skipped so the rest of the run can continue, and the summary reports which pages were skipped. A run with no saved data fails with the reason, while a run with saved data keeps the partial dataset and logs a warning.
+Mobile.de protects search pages with Akamai bot detection, which denies plain HTTP clients with `403`. The actor loads each page through the Apify UNBLOCKER proxy, which renders the page and returns the listing payload. If a page still fails, it is retried a few times, then skipped so the rest of the run can continue. The summary reports which pages were skipped. A run with no saved data fails with the reason, while a run with saved data keeps the partial dataset and logs a warning.
 
 ### Why are some fields missing?
 
@@ -314,7 +314,7 @@ Fields are missing when a listing or seller does not publish the corresponding i
 
 ### Do I need a proxy?
 
-No. Tested runs collected listings without a proxy, including a three-page run with 60 unique records and a run with full listing details. If Mobile.de blocks the direct connection during a run, the actor automatically retries through Apify Proxy so the run can finish. You can also set a proxy in the input when you want every request to use it from the start.
+Yes. Mobile.de blocks direct requests, so the actor uses the Apify UNBLOCKER proxy by default; no extra setup is needed. If your Apify account cannot use UNBLOCKER, the run stops with a clear message instead of retrying a blocked request. You can supply your own proxy in `proxyConfiguration` if it can render the page.
 
 ### Can I run this Actor on a schedule?
 
