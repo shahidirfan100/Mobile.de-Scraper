@@ -1,24 +1,5 @@
 import { SEARCH_PAGE_HOST } from './search-filters.js';
 
-const IMAGE_RULE = 'mo-1024';
-
-const HTML_ENTITIES = {
-    amp: '&',
-    apos: "'",
-    gt: '>',
-    lt: '<',
-    nbsp: ' ',
-    quot: '"',
-    auml: 'ä',
-    ouml: 'ö',
-    uuml: 'ü',
-    Auml: 'Ä',
-    Ouml: 'Ö',
-    Uuml: 'Ü',
-    szlig: 'ß',
-    euro: '€',
-};
-
 const firstDefined = (...values) => values.find((value) => value !== undefined && value !== null && value !== '');
 
 const toFiniteNumber = (value) => {
@@ -78,87 +59,6 @@ const parsePower = (value) => {
         power_kw: kw ? Number(kw[1].replace(',', '.')) : undefined,
         power_ps: ps ? Number(ps[1].replace(',', '.')) : undefined,
     };
-};
-
-const parseSrcSetUrls = (srcSet) => {
-    if (typeof srcSet !== 'string' || !srcSet.trim()) return [];
-    return srcSet
-        .split(',')
-        .map((part) => part.trim().split(/\s+/)[0])
-        .filter(Boolean);
-};
-
-const toImageUrl = (value) => {
-    let url = typeof value === 'string' ? value.trim() : '';
-    if (!url) return undefined;
-    if (url.startsWith('//')) url = `https:${url}`;
-    else if (url.startsWith('img.classistatic.de/')) url = `https://${url}`;
-    else if (!/^https?:\/\//i.test(url)) return undefined;
-
-    try {
-        const parsed = new URL(url);
-        if (parsed.hostname.endsWith('classistatic.de')) {
-            parsed.searchParams.set('rule', IMAGE_RULE);
-        }
-        return parsed.toString();
-    } catch {
-        return undefined;
-    }
-};
-
-export const collectImageUrls = (item) => {
-    const urls = [];
-    const seen = new Set();
-
-    const add = (value) => {
-        const url = toImageUrl(value);
-        if (!url) return;
-        let key = url;
-        try {
-            const parsed = new URL(url);
-            key = `${parsed.origin}${parsed.pathname}`;
-        } catch {
-            // Keep the full URL as the key.
-        }
-        if (seen.has(key)) return;
-        seen.add(key);
-        urls.push(url);
-    };
-
-    add(item?.previewImage?.src);
-    for (const url of parseSrcSetUrls(item?.previewImage?.srcSet)) add(url);
-
-    for (const thumb of Array.isArray(item?.previewThumbnails) ? item.previewThumbnails : []) {
-        add(thumb?.src);
-        for (const url of parseSrcSetUrls(thumb?.srcSet)) add(url);
-    }
-
-    for (const image of Array.isArray(item?.galleryImages) ? item.galleryImages : []) {
-        add(image?.src);
-        for (const url of parseSrcSetUrls(image?.srcSet)) add(url);
-    }
-    add(item?.ogImage?.src);
-
-    return urls;
-};
-
-export const stripHtml = (html) => {
-    if (typeof html !== 'string' || !html.trim()) return undefined;
-    const decoded = html
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/(p|li|ul|ol|div|h[1-6])>/gi, '\n')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, entity) => {
-            const key = String(entity).toLowerCase();
-            if (key.startsWith('#x')) return String.fromCodePoint(Number.parseInt(key.slice(2), 16));
-            if (key.startsWith('#')) return String.fromCodePoint(Number.parseInt(key.slice(1), 10));
-            return HTML_ENTITIES[key] ?? match;
-        })
-        .replace(/[ \t]+/g, ' ')
-        .replace(/[ \t]*\n[ \t]*/g, '\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-    return decoded || undefined;
 };
 
 const toListingUrl = (relativeUrl, listingId) => {
@@ -264,10 +164,8 @@ export const mapSearchItem = ({ item, pageNumber, searchId }) => {
     const power = parsePower(item?.attr?.pw);
     const plan = getFinancePlan(item);
     const offer = plan?.offer || {};
-    const images = collectImageUrls(item);
-    const contact = item?.contactInfo || {};
+    const contact = item?.contact || item?.contactInfo || {};
     const priceRating = item?.priceRating;
-    const seal = item?.sealDetails;
     const delivery = item?.nationalDelivery;
 
     const mapped = {
@@ -309,7 +207,6 @@ export const mapSearchItem = ({ item, pageNumber, searchId }) => {
         postal_code: item?.attr?.z,
         country_code: item?.attr?.cn,
         seller_id: maybeInteger(item?.sellerId),
-        seller_name: contact.name,
         seller_type: firstDefined(contact.sellerType, contact.enumType),
         seller_type_label: contact.typeLocalized,
         seller_phone: getContactPhone(contact),
@@ -317,13 +214,6 @@ export const mapSearchItem = ({ item, pageNumber, searchId }) => {
         seller_rating_count: maybeInteger(contact.rating?.count),
         seller_review_count: maybeInteger(contact.rating?.totalCount),
         seller_country: contact.country,
-        seller_logo_url: contact.logo?.src,
-        seller_address: contact.location,
-        seller_badge: seal?.localizedName,
-        seller_badge_benefits: seal?.elements,
-        image_url: images[0],
-        image_urls: images,
-        collected_images_count: images.length,
         images_count: maybeInteger(item?.numImages),
         has_video: item?.isVideoEnabled,
         has_electric_engine: item?.hasElectricEngine,
@@ -365,82 +255,3 @@ export const isValidMappedRecord = (record) =>
             typeof record.title === 'string' &&
             record.title.trim(),
     );
-
-export const mergeDetailIntoRecord = (record, ad) => {
-    if (!record || !ad || typeof ad !== 'object') return record;
-
-    const contact = ad.contactInfo || {};
-    const attributes = {};
-    for (const entry of Array.isArray(ad.attributes) ? ad.attributes : []) {
-        const label = getText(entry?.label);
-        const value = getText(entry?.value);
-        if (label && value) attributes[label] = value;
-    }
-
-    const detailImages = collectImageUrls({
-        galleryImages: ad.galleryImages,
-        previewImage: ad.ogImage,
-        previewThumbnails: ad.mediaGallery?.thumbnails,
-    });
-    const plan = getFinancePlan(ad);
-    const offer = plan?.offer || {};
-    const { priceRating, sealDetails: seal } = ad;
-    const address = [getText(contact.address1), getText(contact.address2)].filter(Boolean).join(', ');
-
-    const merged = {
-        ...record,
-        url: getText(ad.url) || record.url,
-        title: getText(ad.title) || record.title,
-        make: getText(ad.make) || record.make,
-        model: getText(ad.model) || record.model,
-        category: getText(ad.category) || record.category,
-        vehicle_condition: getText(ad.vehicleCondition) || record.vehicle_condition,
-        is_new: firstDefined(ad.isConditionNew, ad.isNew, record.is_new),
-        description: stripHtml(ad.htmlDescription) || record.description,
-        features: Array.isArray(ad.features)
-            ? ad.features.filter((entry) => typeof entry === 'string')
-            : record.features,
-        detail_attributes: Object.keys(attributes).length ? attributes : record.detail_attributes,
-        kba_hsn: ad.kba?.hsn || record.kba_hsn,
-        kba_tsn: ad.kba?.tsn || record.kba_tsn,
-        price_rating: priceRating?.rating || record.price_rating,
-        price_rating_label: priceRating?.ratingLabel || record.price_rating_label,
-        price_rating_offset_eur: toFiniteNumber(priceRating?.vehiclePriceOffset) ?? record.price_rating_offset_eur,
-        seller_name: contact.name || record.seller_name,
-        seller_type: firstDefined(contact.sellerType, record.seller_type),
-        seller_type_label: contact.typeLocalized || record.seller_type_label,
-        seller_phone: getContactPhone(contact) || record.seller_phone,
-        seller_rating_score: toFiniteNumber(contact.rating?.score) ?? record.seller_rating_score,
-        seller_rating_count: maybeInteger(contact.rating?.count) ?? record.seller_rating_count,
-        seller_review_count: maybeInteger(contact.rating?.totalCount) ?? record.seller_review_count,
-        seller_country: contact.country || record.seller_country,
-        seller_logo_url: contact.logo?.src || record.seller_logo_url,
-        seller_address: address || record.seller_address,
-        seller_latitude: toFiniteNumber(contact.latLong?.lat),
-        seller_longitude: toFiniteNumber(contact.latLong?.lon),
-        seller_homepage: getText(contact.dealerHomepageLink),
-        seller_since: getText(contact.withMobileSince),
-        seller_badge: seal?.localizedName || record.seller_badge,
-        seller_badge_benefits: seal?.elements || record.seller_badge_benefits,
-        leasing_rate_eur: toPositiveNumber(ad.leasingRate) ?? record.leasing_rate_eur,
-        financing_monthly_eur: toFiniteNumber(offer.monthlyInstallment) ?? record.financing_monthly_eur,
-        financing_term_months: maybeInteger(offer.creditTerm) ?? record.financing_term_months,
-        financing_down_payment_eur: toFiniteNumber(offer.downPayment) ?? record.financing_down_payment_eur,
-        financing_bank: offer.bankName || record.financing_bank,
-        financing_interest_rate_effective:
-            toFiniteNumber(offer.interestRateEffective) ?? record.financing_interest_rate_effective,
-        financing_total_amount_eur: toFiniteNumber(offer.totalAmount) ?? record.financing_total_amount_eur,
-        financing_final_installment_eur:
-            toFiniteNumber(offer.finalInstallment) ?? record.financing_final_installment_eur,
-        images_count: maybeInteger(ad.numImages) ?? record.images_count,
-        detail_fetched: true,
-    };
-
-    if (detailImages.length) {
-        merged.image_urls = detailImages;
-        [merged.image_url] = detailImages;
-        merged.collected_images_count = detailImages.length;
-    }
-
-    return compactValue(merged);
-};

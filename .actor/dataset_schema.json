@@ -16,16 +16,12 @@
                     "mileage_km",
                     "fuel_type",
                     "transmission",
-                    "seller_name",
                     "seller_type",
                     "seller_rating_score",
                     "price_rating_label",
                     "seller_badge",
                     "is_new",
-                    "detail_fetched",
-                    "collected_images_count",
                     "images_count",
-                    "image_url",
                     "city",
                     "url",
                     "page_number"
@@ -74,10 +70,6 @@
                         "label": "Transmission",
                         "format": "text"
                     },
-                    "seller_name": {
-                        "label": "Seller",
-                        "format": "text"
-                    },
                     "seller_type": {
                         "label": "Seller Type",
                         "format": "text"
@@ -98,21 +90,9 @@
                         "label": "New",
                         "format": "boolean"
                     },
-                    "detail_fetched": {
-                        "label": "Details",
-                        "format": "boolean"
-                    },
-                    "collected_images_count": {
-                        "label": "Collected Images",
-                        "format": "number"
-                    },
                     "images_count": {
                         "label": "Image Count",
                         "format": "number"
-                    },
-                    "image_url": {
-                        "label": "Primary Image",
-                        "format": "image"
                     },
                     "city": {
                         "label": "City",

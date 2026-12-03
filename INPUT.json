@@ -1,6 +1,5 @@
 {
     "startUrl": "https://suchen.mobile.de/fahrzeuge/search.html?isSearchRequest=true&s=Car&vc=Car&ms=3500%3B%3B%3B",
     "results_wanted": 20,
-    "max_pages": 2,
-    "fetch_details": false
+    "max_pages": 2
 }

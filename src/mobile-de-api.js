@@ -1,20 +1,25 @@
-import { log } from 'apify';
-import { Impit } from 'impit';
+import { Actor, log } from 'apify';
+import { chromium } from 'playwright';
 
-// The JSON endpoints /consumer/api/search/{srp,vip} were retired in November 2026
-// and now answer 403 for every client. Listings are rendered into the SSR page
-// as an RSC payload, so the actor reads the page and extracts that payload.
+// Mobile.de renders listings into the Next.js RSC payload embedded in the
+// search page. The page is guarded by Akamai Bot Manager, which answers plain
+// HTTP clients with a 403 and only releases the page to a real browser.
 const RETRYABLE_KINDS = new Set(['rate_limited', 'server_error', 'network', 'timeout']);
-const ATTEMPTS_PER_REQUEST = 3;
-const DETAIL_FAILURE_LIMIT = 6;
+const ATTEMPTS_PER_REQUEST = 5;
 const RESULTS_PER_PAGE = 20;
 const MAX_PAGES = 50;
+const RENDER_WAIT_MS = 15000;
+const CHALLENGE_GRACE_MS = 7000;
 
-const NAVIGATION_HEADERS = {
-    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Upgrade-Insecure-Requests': '1',
-};
+const SEARCH_MARKER = '"listings":[';
+const BLOCK_MARKER = /Zugriff verweigert|Access denied/i;
+const CHALLENGE_MARKER = /sec-if-cpt-container|\/wbr[0-9A-Za-z]{5,}\//i;
+
+const STEALTH_INIT_SCRIPT = `
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = window.chrome || { runtime: {} };
+Object.defineProperty(navigator, 'languages', { get: () => ['de-DE', 'de', 'en-US', 'en'] });
+`;
 
 const sleep = (ms) =>
     new Promise((resolve) => {
@@ -45,8 +50,8 @@ const makeTimeoutError = () =>
     });
 
 const backoffMs = (attempt) => {
-    const base = 1000 * 2 ** (attempt - 1);
-    return Math.min(base + Math.floor(Math.random() * 500), 8000);
+    const base = 500 * 2 ** (attempt - 1);
+    return Math.min(base + Math.floor(Math.random() * 300), 4000);
 };
 
 /**
@@ -113,24 +118,6 @@ const findObjects = (flight, marker, predicate) => {
     return found;
 };
 
-// RSC stores long text in a referenced row: "htmlDescription":"$76" -> "\n76:T<len>,<text>".
-const resolveFlightText = (flight, value) => {
-    const reference = typeof value === 'string' ? value.match(/^\$([0-9a-f]+)$/i) : undefined;
-    if (!reference) return value;
-    const needle = `${reference[1]}:T`;
-    let row = flight.indexOf(needle);
-    while (row > 0 && flight[row - 1] !== '\n') row = flight.indexOf(needle, row + 1);
-    if (row < 0) return undefined;
-    const comma = flight.indexOf(',', row + needle.length);
-    if (comma < 0) return undefined;
-    let end = flight.length;
-    const nextRow = /\n[0-9a-f]+:/gi;
-    nextRow.lastIndex = comma + 1;
-    const next = nextRow.exec(flight);
-    if (next) end = next.index;
-    return flight.slice(comma + 1, end).trim();
-};
-
 export const extractSearchResultsFromHtml = (html) => {
     const flight = decodeNextFlight(html);
     if (!flight) return undefined;
@@ -154,191 +141,213 @@ export const extractSearchResultsFromHtml = (html) => {
     };
 };
 
-export const extractDetailAdFromHtml = (html) => {
-    const flight = decodeNextFlight(html);
-    if (!flight) return undefined;
-    const [listing] = findObjects(
-        flight,
-        '"listing":',
-        (value) => Array.isArray(value.images) && Array.isArray(value.attributes),
-    );
-    if (!listing) return undefined;
-
-    return {
-        ...listing,
-        contactInfo: listing.contact,
-        galleryImages: listing.images.map((image) => ({ src: image?.uri })).filter((image) => image.src),
-        ogImage: listing.images[0]?.uri ? { src: listing.images[0].uri } : undefined,
-        htmlDescription: resolveFlightText(flight, listing.htmlDescription),
-    };
-};
-
-const evaluateResponse = ({ response, text, kind, validate }) => {
-    if (response.status === 429) {
-        const retryAfter = Number(response.headers?.get?.('retry-after'));
-        return {
-            failure: {
-                kind: 'rate_limited',
-                status: 429,
-                retryAfterMs: Number.isFinite(retryAfter) ? Math.min(retryAfter * 1000, 10000) : undefined,
-            },
-        };
-    }
-    if (response.status >= 500) return { failure: { kind: 'server_error', status: response.status } };
-    if (response.status === 401 || response.status === 403) return { failure: { kind: 'blocked', status: response.status } };
-    if (!response.ok) return { failure: { kind: 'http_error', status: response.status } };
-
-    const data =
-        kind === 'detail' ? extractDetailAdFromHtml(text) : extractSearchResultsFromHtml(text);
-    if (!data) {
-        return { failure: { kind: 'invalid_body', status: response.status, reason: 'page did not contain listing data' } };
-    }
-
-    if (validate) {
-        const problems = validate(data);
-        if (problems.length) {
-            return { failure: { kind: 'invalid_body', status: response.status, reason: problems.join('; ') } };
+const evaluateResponse = ({ status, text, retryAfterMs, validate }) => {
+    const data = extractSearchResultsFromHtml(text);
+    if (data) {
+        if (validate) {
+            const problems = validate(data);
+            if (problems.length) {
+                return { failure: { kind: 'invalid_body', status, reason: problems.join('; ') } };
+            }
         }
+        return { data };
     }
-    return { data };
+
+    if (status === 429) return { failure: { kind: 'rate_limited', status, retryAfterMs } };
+    if (status >= 500) return { failure: { kind: 'server_error', status } };
+    if (status === 401 || status === 403 || BLOCK_MARKER.test(text || '') || CHALLENGE_MARKER.test(text || '')) {
+        return { failure: { kind: 'blocked', status } };
+    }
+    if (status >= 400) return { failure: { kind: 'http_error', status } };
+    return { failure: { kind: 'invalid_body', status, reason: 'page did not contain listing data' } };
 };
 
 const describeFailure = (failure) => {
     if (!failure) return 'unknown failure';
     if (failure.kind === 'blocked') {
-        return `HTTP ${failure.status}. Mobile.de blocks direct requests; select the Apify UNBLOCKER proxy.`;
+        return `HTTP ${failure.status}. Mobile.de blocked the request; retry the run or configure a proxy.`;
     }
     if (failure.kind === 'invalid_body') return failure.reason || 'page did not contain listing data';
     return `${failure.kind}${failure.status ? ` (HTTP ${failure.status})` : ''}${failure.reason ? `: ${failure.reason}` : ''}`;
 };
 
+const parseProxyUrl = (proxyUrl) => {
+    const parsed = new URL(proxyUrl);
+    return {
+        server: `${parsed.protocol}//${parsed.host}`,
+        username: decodeURIComponent(parsed.username) || undefined,
+        password: decodeURIComponent(parsed.password) || undefined,
+    };
+};
+
+const toUserAgent = (version) => {
+    const major = String(version || '140').split('.')[0];
+    return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+};
+
+// Akamai's interstitial challenge releases the page after pointer activity.
+const passBehavioralChallenge = async (activePage) => {
+    try {
+        const button = activePage.locator('#progress-button');
+        if (await button.isVisible({ timeout: 300 }).catch(() => false)) {
+            const box = await button.boundingBox();
+            if (box) {
+                await activePage.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
+                await activePage.mouse.down();
+                await sleep(1500);
+                await activePage.mouse.up();
+            }
+        } else {
+            await activePage.mouse.move(200 + Math.random() * 500, 180 + Math.random() * 400, { steps: 4 });
+        }
+    } catch {
+        // The challenge page can navigate mid-interaction; the next poll retries.
+    }
+};
+
 export const createMobileDeClient = ({
     proxyConfiguration,
-    usesUnblocker = false,
-    escalateProxy,
-    sessionPrefix,
-    requestTimeoutMs = 240000,
+    fetchHtml,
+    requestTimeoutMs = 60000,
     remainingRunTimeMs = () => Number.POSITIVE_INFINITY,
     minRemainingRunTimeMs = 30000,
 } = {}) => {
-    let client;
-    let activeProxyConfiguration = proxyConfiguration;
-    let activeUsesUnblocker = usesUnblocker;
-    let escalated = false;
-    let detailFailureStreak = 0;
+    let browserPromise;
+    let context;
+    let page;
 
-    const getClient = async () => {
-        if (client) return client;
-        let proxyUrl;
-        if (activeProxyConfiguration) {
-            // Impit verifies TLS; the unblocker terminates TLS with its own certificate.
-            proxyUrl = await activeProxyConfiguration.newUrl(
-                activeUsesUnblocker ? undefined : `${sessionPrefix}_session`,
-            );
-            if (typeof proxyUrl !== 'string' || !proxyUrl.trim()) {
-                throw new Error('The configured proxy did not return a usable request session.');
-            }
+    const getPage = async () => {
+        if (page) return page;
+        if (!browserPromise) {
+            browserPromise = (async () => {
+                const proxyUrl = proxyConfiguration ? await proxyConfiguration.newUrl() : undefined;
+                const executablePath = process.env.APIFY_CHROME_EXECUTABLE_PATH || undefined;
+                const browser = await chromium.launch({
+                    headless: false,
+                    ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+                    ...(proxyUrl ? { proxy: parseProxyUrl(proxyUrl) } : {}),
+                    ignoreDefaultArgs: ['--enable-automation'],
+                    args: ['--disable-blink-features=AutomationControlled'],
+                });
+                context = await browser.newContext({
+                    locale: 'de-DE',
+                    timezoneId: 'Europe/Berlin',
+                    viewport: { width: 1366, height: 900 },
+                    userAgent: toUserAgent(browser.version()),
+                });
+                await context.addInitScript(STEALTH_INIT_SCRIPT);
+                // Images, media and fonts are not needed for the embedded payload.
+                await context.route('**/*', (route) => {
+                    const type = route.request().resourceType();
+                    if (type === 'image' || type === 'media' || type === 'font') return route.abort();
+                    return route.continue();
+                });
+                return browser;
+            })();
         }
-        client = new Impit({
-            ...(proxyUrl ? { proxyUrl } : {}),
-            ...(activeUsesUnblocker ? { ignoreTlsErrors: true } : {}),
-            timeout: requestTimeoutMs,
-        });
-        return client;
+        await browserPromise;
+        page = await context.newPage();
+        page.setDefaultTimeout(requestTimeoutMs);
+        page.setDefaultNavigationTimeout(requestTimeoutMs);
+        return page;
     };
 
-    const performRequest = async ({ url, kind, validate }) => {
+    const renderPage = async (url) => {
+        const activePage = await getPage();
         let response;
         try {
-            response = await (await getClient()).fetch(url, {
-                headers: NAVIGATION_HEADERS,
-                timeout: requestTimeoutMs,
-            });
+            response = await activePage.goto(url, { waitUntil: 'domcontentloaded', timeout: requestTimeoutMs });
         } catch (error) {
             const timedOut = /timeout|timed out/i.test(error?.message || '');
             return { failure: { kind: timedOut ? 'timeout' : 'network', reason: error?.message } };
         }
 
-        let text;
-        try {
-            text = await response.text();
-        } catch (error) {
-            return { failure: { kind: 'network', reason: error?.message } };
+        const startedAt = Date.now();
+        const deadline = startedAt + RENDER_WAIT_MS;
+        // The challenge page navigates itself away, so reading can throw mid-transition.
+        const readHtml = () => activePage.content().catch(() => undefined);
+        let html = await readHtml();
+        while (Date.now() < deadline) {
+            if (html && decodeNextFlight(html).includes(SEARCH_MARKER)) break;
+            if (html && BLOCK_MARKER.test(html)) break;
+            if (html && CHALLENGE_MARKER.test(html)) {
+                // A stale challenge means the IP is burned; retry with a fresh session.
+                if (Date.now() - startedAt > CHALLENGE_GRACE_MS) break;
+                if (html.includes('sec-if-cpt-container')) await passBehavioralChallenge(activePage);
+            }
+            await sleep(250);
+            html = await readHtml();
         }
-        return evaluateResponse({ response, text, kind, validate });
+        if (!html) {
+            return { failure: { kind: 'network', reason: 'page did not settle after navigation' } };
+        }
+
+        const retryAfter = Number(response?.headers?.()['retry-after']);
+        return {
+            status: response?.status() ?? 200,
+            text: html,
+            retryAfterMs: Number.isFinite(retryAfter) ? Math.min(retryAfter * 1000, 10000) : undefined,
+        };
     };
 
-    const runRequest = async ({ kind, url, validate }) => {
+    const performRequest = async ({ url, validate }) => {
+        const rendered = fetchHtml ? await fetchHtml(url) : await renderPage(url);
+        if (rendered.failure) return rendered;
+        const result = evaluateResponse({ ...rendered, validate });
+        if (result.failure && (result.failure.kind === 'invalid_body' || result.failure.kind === 'blocked')) {
+            const flight = decodeNextFlight(rendered.text || '');
+            const title = (rendered.text || '').match(/<title[^>]*>([^<]*)/i)?.[1] || 'unknown';
+            log.warning(
+                `Unrecognized Mobile.de page | status=${rendered.status} | html=${rendered.text?.length ?? 0} | flight=${flight.length} | title=${title}`,
+            );
+            await Actor.setValue('LAST_FAILED_PAGE', {
+                url,
+                status: rendered.status,
+                title,
+                html: rendered.text,
+            }).catch(() => undefined);
+        }
+        return result;
+    };
+
+    const resetSession = async () => {
+        const browser = await browserPromise?.catch(() => undefined);
+        page = undefined;
+        context = undefined;
+        browserPromise = undefined;
+        await browser?.close().catch(() => undefined);
+    };
+
+    const runRequest = async ({ url, validate }) => {
         let lastFailure;
         let attempts = 0;
         for (let attempt = 1; attempt <= ATTEMPTS_PER_REQUEST; attempt += 1) {
             if (remainingRunTimeMs() <= minRemainingRunTimeMs) throw makeTimeoutError();
             attempts = attempt;
-            const result = await performRequest({ url, kind, validate });
+            if (attempt > 1 && proxyConfiguration) await resetSession();
+            const result = await performRequest({ url, validate });
             if (result.data) return result.data;
 
             lastFailure = result.failure;
-            if (!RETRYABLE_KINDS.has(result.failure.kind) || attempt === ATTEMPTS_PER_REQUEST) break;
+            const retryable =
+                RETRYABLE_KINDS.has(result.failure.kind) || (result.failure.kind === 'blocked' && proxyConfiguration);
+            if (!retryable || attempt === ATTEMPTS_PER_REQUEST) break;
             log.debug(
-                `Retrying ${kind} request | attempt ${attempt} | ${result.failure.kind}${result.failure.status ? ` ${result.failure.status}` : ''}`,
+                `Retrying search request | attempt ${attempt} | ${result.failure.kind}${result.failure.status ? ` ${result.failure.status}` : ''}`,
             );
             await sleep(result.failure.retryAfterMs ?? backoffMs(attempt));
         }
-        throw new MobileDeApiError(`Unable to fetch Mobile.de ${kind} page: ${describeFailure(lastFailure)}`, {
+        throw new MobileDeApiError(`Unable to fetch Mobile.de search page: ${describeFailure(lastFailure)}`, {
             kind: lastFailure?.kind,
             status: lastFailure?.status,
             attempts,
         });
     };
 
-    const request = async (args) => {
-        try {
-            return await runRequest(args);
-        } catch (error) {
-            if (error?.code === 'ACTOR_TIMEOUT_APPROACHING') throw error;
-            const canEscalate =
-                Boolean(escalateProxy) &&
-                !escalated &&
-                !activeProxyConfiguration &&
-                error instanceof MobileDeApiError &&
-                error.kind === 'blocked' &&
-                remainingRunTimeMs() > minRemainingRunTimeMs;
-            if (!canEscalate) throw error;
-
-            escalated = true;
-            let escalation;
-            try {
-                escalation = await escalateProxy(error);
-            } catch (escalationError) {
-                log.warning(`Proxy escalation failed | ${escalationError.message}`);
-                throw error;
-            }
-            if (!escalation?.proxyConfiguration) throw error;
-
-            activeProxyConfiguration = escalation.proxyConfiguration;
-            activeUsesUnblocker = Boolean(escalation.usesUnblocker);
-            client = undefined;
-            return runRequest(args);
-        }
-    };
-
     return {
-        fetchSearch: ({ searchUrl, validate }) => request({ kind: 'search', url: searchUrl, validate }),
-        fetchDetail: async ({ listingUrl }) => {
-            if (detailFailureStreak >= DETAIL_FAILURE_LIMIT) return undefined;
-            try {
-                const detail = await request({ kind: 'detail', url: listingUrl });
-                detailFailureStreak = 0;
-                return detail;
-            } catch (error) {
-                if (error?.code === 'ACTOR_TIMEOUT_APPROACHING') throw error;
-                detailFailureStreak += 1;
-                if (detailFailureStreak === DETAIL_FAILURE_LIMIT) {
-                    log.warning('Detail requests keep failing; skipping the remaining detail fetches for this run.');
-                }
-                log.debug(`Detail enrichment skipped | ${error.message}`);
-                return undefined;
-            }
+        fetchSearch: ({ searchUrl, validate }) => runRequest({ url: searchUrl, validate }),
+        close: async () => {
+            await resetSession();
         },
     };
 };

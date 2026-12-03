@@ -1,9 +1,9 @@
-FROM apify/actor-node:22
+FROM apify/actor-node-playwright-chrome:22
 
 COPY --chown=myuser:myuser package*.json ./
 RUN npm --quiet set progress=false \
     && npm install --omit=dev \
-    && node -e "import('impit').then(m => console.log('impit OK:', Object.keys(m)))" \
+    && node -e "import('playwright').then(m => console.log('playwright OK'))" \
     && rm -rf ~/.npm
 
 COPY --chown=myuser:myuser . ./

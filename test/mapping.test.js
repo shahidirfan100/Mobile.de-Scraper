@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-    collectImageUrls,
-    collectListingsFromNodes,
-    isValidMappedRecord,
-    mapSearchItem,
-    mergeDetailIntoRecord,
-    stripHtml,
-} from '../src/mapping.js';
+import { collectListingsFromNodes, isValidMappedRecord, mapSearchItem } from '../src/mapping.js';
 
 const sampleItem = {
     id: 459169843,
@@ -77,10 +70,15 @@ const sampleItem = {
     },
 };
 
-test('collects one URL per unique image instead of every width variant', () => {
-    const urls = collectImageUrls(sampleItem);
-    assert.equal(urls.length, 1);
-    assert.match(urls[0], /rule=mo-1024/);
+test('collects one record per listing without detail-only fields', () => {
+    const record = mapSearchItem({ item: sampleItem, pageNumber: 2, searchId: 'search-1' });
+
+    assert.equal(record.description, undefined);
+    assert.equal(record.features, undefined);
+    assert.equal(record.image_url, undefined);
+    assert.equal(record.seller_name, undefined);
+    assert.equal(record.seller_address, undefined);
+    assert.equal(record.detail_fetched, undefined);
 });
 
 test('maps a search listing into the dataset contract', () => {
@@ -122,50 +120,35 @@ test('collects listings nested inside advertising groups', () => {
     );
 });
 
-test('merges listing detail data without dropping search fields', () => {
-    const record = mapSearchItem({ item: sampleItem, pageNumber: 1, searchId: 'search-1' });
-    const merged = mergeDetailIntoRecord(record, {
-        id: 459169843,
-        title: 'BMW X1 xDrive25e AHK Kamera Pano.Dach LED',
-        url: 'https://suchen.mobile.de/auto-inserat/bmw-x1/459169843.html',
-        vehicleCondition: 'used',
-        isConditionNew: false,
-        htmlDescription: '<b>Antrieb</b><br><ul><li>Allrad</li></ul>',
-        features: ['ABS', 'Alloy wheels'],
-        attributes: [
-            { label: 'Vehicle condition', value: 'Used vehicle' },
-            { label: 'Mileage', value: '3,193 km' },
-        ],
-        galleryImages: [
-            {
-                src: 'https://img.classistatic.de/api/v1/mo-prod/images/53/car?rule=mo-360',
-                srcSet: 'https://img.classistatic.de/api/v1/mo-prod/images/53/car?rule=mo-1600 1600w',
-            },
-            { src: 'https://img.classistatic.de/api/v1/mo-prod/images/99/second?rule=mo-360' },
-        ],
-        contactInfo: {
-            name: 'BMW Niederlassung Dresden',
-            address1: 'Dohnaer Strasse 99 - 101',
-            address2: 'DE-01219 Dresden',
-            latLong: { lat: 51.02, lon: 13.77 },
-            dealerHomepageLink: 'https://home.mobile.de/BMW-DRESDEN',
-            phones: [{ uri: 'tel:+4935184192724', number: '+49 351 84192724' }],
+test('accepts the real compact payload shape', () => {
+    const record = mapSearchItem({
+        item: {
+            id: 51968102643488,
+            type: 'topOfPage',
+            attr: { cn: 'DE', z: '33719', loc: 'Bielefeld', fr: '03/2022', pw: '353 kW (480 PS)', ml: '22.000 km', cc: '2.981 cm³', tr: 'Automatik', ecol: 'Weiß', sc: '4', c: 'SportsCar', emc: 'Euro6d', nw: '1.545 kg' },
+            contact: { enumType: 'DEALER', phones: [{ uri: 'tel:+495213051500' }], rating: { count: 72, score: 4.9 } },
+            price: { grs: { amount: 137911 } },
+            priceRating: { rating: 'VERY_GOOD_PRICE' },
+            sellerId: 451357,
+            make: { localized: 'Porsche' },
+            model: { localized: '992' },
+            numImages: 3,
+            vc: 'Car',
+            category: 'Sportwagen/Coupé',
         },
-        kba: { hsn: '0005', tsn: 'DJF' },
+        pageNumber: 1,
+        searchId: 'search-2',
     });
 
-    assert.equal(merged.description, 'Antrieb\nAllrad');
-    assert.deepEqual(merged.features, ['ABS', 'Alloy wheels']);
-    assert.equal(merged.detail_attributes.Mileage, '3,193 km');
-    assert.equal(merged.seller_address, 'Dohnaer Strasse 99 - 101, DE-01219 Dresden');
-    assert.equal(merged.seller_latitude, 51.02);
-    assert.equal(merged.seller_homepage, 'https://home.mobile.de/BMW-DRESDEN');
-    assert.equal(merged.seller_phone, '+4935184192724');
-    assert.equal(merged.image_urls.length, 2);
-    assert.equal(merged.detail_fetched, true);
-    assert.equal(merged.price_eur, 34900);
-});
-
-test('strips HTML descriptions and decodes common entities', () => {
-    assert.equal(stripHtml('<p>Klima &amp; Navi</p><ul><li>Allrad</li><li>AHK</li></ul>'), 'Klima & Navi\nAllrad\nAHK');
+    assert.equal(record.listing_id, 51968102643488);
+    assert.equal(record.title, 'Porsche 992');
+    assert.equal(record.price_eur, 137911);
+    assert.equal(record.mileage_km, 22000);
+    assert.equal(record.power_kw, 353);
+    assert.equal(record.power_ps, 480);
+    assert.equal(record.seller_phone, '+495213051500');
+    assert.equal(record.seller_rating_score, 4.9);
+    assert.equal(record.images_count, 3);
+    assert.equal(record.vehicle_class, 'Car');
+    assert.equal(record.url, 'https://suchen.mobile.de/fahrzeuge/details.html?id=51968102643488');
 });

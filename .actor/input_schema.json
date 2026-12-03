@@ -32,21 +32,15 @@
             "editor": "number",
             "example": 3
         },
-        "fetch_details": {
-            "title": "Fetch full listing details",
-            "type": "boolean",
-            "description": "Fetch the listing page data for each result to add the description, equipment features, full image gallery, dealer address, and coordinates. This makes additional requests and takes longer.",
-            "default": false,
-            "editor": "checkbox"
-        },
         "proxyConfiguration": {
             "title": "Proxy configuration",
             "type": "object",
-            "description": "Mobile.de blocks direct requests with an Akamai 403, so this actor uses the Apify UNBLOCKER proxy by default. Keep the default unless you have your own proxy that can render the page.",
+            "description": "Mobile.de rejects datacenter traffic. The default German residential proxy keeps runs working; use your own residential proxy if you prefer.",
             "editor": "proxy",
             "default": {
                 "useApifyProxy": true,
-                "apifyProxyGroups": ["UNBLOCKER"]
+                "apifyProxyGroups": ["RESIDENTIAL"],
+                "apifyProxyCountry": "DE"
             }
         }
     },

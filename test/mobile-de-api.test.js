@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-    decodeNextFlight,
-    extractDetailAdFromHtml,
-    extractSearchResultsFromHtml,
-} from '../src/mobile-de-api.js';
+import { decodeNextFlight, extractSearchResultsFromHtml } from '../src/mobile-de-api.js';
 
 const rscHtml = (...rows) =>
     rows.map((row) => `<script>self.__next_f.push([1,${JSON.stringify(row)}])</script>`).join('');
@@ -41,20 +37,4 @@ test('ignores tracking arrays that reuse the searchResults key', () => {
 
 test('returns undefined for a blocked page', () => {
     assert.equal(extractSearchResultsFromHtml('<html>Access denied</html>'), undefined);
-});
-
-test('extracts a detail listing and resolves the description reference', () => {
-    const html = rscHtml(
-        '1:["$",null,{"eventScope":"page-vip","listing":{"id":9,"title":"BMW X1","images":[{"uri":"img.classistatic.de/a.jpg"}],"attributes":[{"label":"Farbe","value":"Schwarz"}],"contact":{"name":"Dealer"},"htmlDescription":"$76"}}]',
-        '\n76:T20,<b>Beschreibung</b>',
-    );
-    const ad = extractDetailAdFromHtml(html);
-    assert.equal(ad.id, 9);
-    assert.equal(ad.contactInfo.name, 'Dealer');
-    assert.deepEqual(ad.galleryImages, [{ src: 'img.classistatic.de/a.jpg' }]);
-    assert.equal(ad.htmlDescription, '<b>Beschreibung</b>');
-});
-
-test('returns undefined for a detail page without listing data', () => {
-    assert.equal(extractDetailAdFromHtml(rscHtml('1:["$",null,{}]')), undefined);
 });

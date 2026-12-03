@@ -1,8 +1,8 @@
 import { Actor, log } from 'apify';
 
-import { collectListingsFromNodes, isValidMappedRecord, mapSearchItem, mergeDetailIntoRecord } from './mapping.js';
+import { collectListingsFromNodes, isValidMappedRecord, mapSearchItem } from './mapping.js';
 import { createMobileDeClient, MobileDeApiError } from './mobile-de-api.js';
-import { getProxyGroups, hasCustomProxyUrls, isProxyRequested } from './proxy-config.js';
+import { hasCustomProxyUrls, isProxyRequested } from './proxy-config.js';
 import {
     buildBaseSearchUrlCandidates,
     DEFAULT_SEARCH_URL,
@@ -17,8 +17,13 @@ const DEFAULT_MAX_PAGES = 50;
 const DEFAULT_RESULTS_WANTED = 20;
 const RESULTS_PER_PAGE = 20;
 const RUN_TIMEOUT_BUFFER_MS = 30000;
-const DETAIL_CONCURRENCY = 3;
 const MAX_CONSECUTIVE_PAGE_FAILURES = 2;
+// Mobile.de rejects datacenter traffic; German residential is the working default.
+const DEFAULT_PROXY_CONFIG = {
+    useApifyProxy: true,
+    apifyProxyGroups: ['RESIDENTIAL'],
+    apifyProxyCountry: 'DE',
+};
 const LEGACY_FILTER_INPUTS = [
     'make',
     'model',
@@ -66,27 +71,6 @@ const persistSoftWarning = async (payload) => {
     }
 };
 
-const mapWithConcurrency = async (items, concurrency, worker) => {
-    const results = new Array(items.length);
-    let nextIndex = 0;
-    const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-        while (nextIndex < items.length) {
-            const index = nextIndex;
-            nextIndex += 1;
-            results[index] = await worker(items[index], index);
-        }
-    });
-    await Promise.all(runners);
-    return results;
-};
-
-const makeSessionPrefix = () => {
-    const seed = Actor.getEnv().actorRunId || Math.random().toString(36).slice(2, 12);
-    return `md${String(seed)
-        .replace(/[^a-zA-Z0-9]/g, '')
-        .slice(0, 14)}`;
-};
-
 await Actor.main(async () => {
     const input = (await Actor.getInput()) || {};
     const startUrl = toText(input.startUrl);
@@ -105,7 +89,6 @@ await Actor.main(async () => {
     const configuredMaxPages = clampInt(toPositiveInt(input.max_pages, DEFAULT_MAX_PAGES), 1, MAX_PAGES);
     const minimumPages = Math.ceil(resultsWanted / RESULTS_PER_PAGE);
     const maxPages = Math.min(MAX_PAGES, Math.max(configuredMaxPages, minimumPages));
-    const fetchDetails = input.fetch_details === true;
 
     if (!startUrl) {
         log.info('No startUrl was supplied; using the documented default Mobile.de search.');
@@ -119,10 +102,14 @@ await Actor.main(async () => {
         throw new Error(`Invalid search input: ${error.message}`);
     }
 
-    const customProxyUrlsConfigured = hasCustomProxyUrls(input.proxyConfiguration);
-    const proxyRequested = isProxyRequested(input.proxyConfiguration);
+    const requestedProxyConfig =
+        input.proxyConfiguration && Object.keys(input.proxyConfiguration).length
+            ? input.proxyConfiguration
+            : DEFAULT_PROXY_CONFIG;
+    const customProxyUrlsConfigured = hasCustomProxyUrls(requestedProxyConfig);
+    const proxyRequested = isProxyRequested(requestedProxyConfig);
     const shouldIgnoreApifyProxyLocally = !Actor.isAtHome() && proxyRequested && !customProxyUrlsConfigured;
-    const effectiveProxyConfig = shouldIgnoreApifyProxyLocally ? undefined : input.proxyConfiguration;
+    const effectiveProxyConfig = shouldIgnoreApifyProxyLocally ? undefined : requestedProxyConfig;
 
     if (proxyRequested && shouldIgnoreApifyProxyLocally) {
         log.debug('Local run detected; using a direct connection.');
@@ -140,46 +127,18 @@ await Actor.main(async () => {
         }
     }
 
-    const usesUnblocker = getProxyGroups(effectiveProxyConfig).includes('UNBLOCKER');
-
-    // Mobile.de answers direct requests with an Akamai 403. The Apify UNBLOCKER
-    // proxy renders the page and is the only transport that returns listings.
-    const escalateProxy = async () => {
-        if (!Actor.isAtHome()) return undefined;
-        let candidate;
-        try {
-            candidate = await Actor.createProxyConfiguration({
-                useApifyProxy: true,
-                apifyProxyGroups: ['UNBLOCKER'],
-                checkAccess: true,
-            });
-        } catch (error) {
-            throw new Error(
-                `Mobile.de blocks direct requests and the Apify UNBLOCKER proxy is unavailable (${error.message}). Enable UNBLOCKER on this Apify account or configure a working proxy.`,
-            );
-        }
-        if (!candidate) {
-            throw new Error('Mobile.de blocks direct requests and the Apify UNBLOCKER proxy is unavailable.');
-        }
-        log.warning('Direct Mobile.de requests were blocked; continuing with the Apify UNBLOCKER proxy.');
-        return { proxyConfiguration: candidate, usesUnblocker: true };
-    };
-
     const client = createMobileDeClient({
         proxyConfiguration,
-        usesUnblocker,
-        escalateProxy,
-        sessionPrefix: makeSessionPrefix(),
         remainingRunTimeMs: getRemainingRunTimeMs,
         minRemainingRunTimeMs: RUN_TIMEOUT_BUFFER_MS,
     });
 
     let proxyLabel = 'direct';
     if (proxyConfiguration) {
-        proxyLabel = usesUnblocker ? 'unblocker' : 'custom';
+        proxyLabel = 'proxy';
     }
     log.info(
-        `Start run | target=${resultsWanted} | max_pages=${maxPages} | details=${fetchDetails} | proxy=${proxyLabel} | source=${startUrl ? 'search-url' : 'default'}`,
+        `Start run | target=${resultsWanted} | max_pages=${maxPages} | proxy=${proxyLabel} | source=${startUrl ? 'search-url' : 'default'}`,
     );
 
     const seenListingIds = new Set();
@@ -188,46 +147,12 @@ await Actor.main(async () => {
     let duplicateCount = 0;
     let filteredOutCount = 0;
     let invalidCount = 0;
-    let detailsFetched = 0;
-    let detailsFailed = 0;
     let emptyPageCount = 0;
     let stopReason = 'not_started';
     let lastFailure;
     const failedPages = [];
     let consecutivePageFailures = 0;
     const runWarnings = [];
-
-    const enrichPage = async (records) => {
-        if (!fetchDetails || !records.length) return records;
-        let pageDetailFailures = 0;
-        const prepared = records.map((record) => ({ ...record, detail_fetched: false }));
-
-        const enriched = await mapWithConcurrency(prepared, DETAIL_CONCURRENCY, async (record) => {
-            if (getRemainingRunTimeMs() <= RUN_TIMEOUT_BUFFER_MS) return record;
-            if (!record.url) return record;
-            try {
-                const detail = await client.fetchDetail({ listingUrl: record.url });
-                if (!detail) {
-                    pageDetailFailures += 1;
-                    return record;
-                }
-                const merged = mergeDetailIntoRecord(record, detail);
-                if (merged.detail_fetched) detailsFetched += 1;
-                return merged;
-            } catch {
-                pageDetailFailures += 1;
-                return record;
-            }
-        });
-
-        detailsFailed += pageDetailFailures;
-        if (pageDetailFailures) {
-            log.warning(
-                `Detail data was unavailable for ${pageDetailFailures} of ${records.length} listings on this page; search data was kept.`,
-            );
-        }
-        return enriched;
-    };
 
     for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
         if (totalSaved >= resultsWanted) {
@@ -278,7 +203,7 @@ await Actor.main(async () => {
                 stopReason = 'no_more_listings';
                 break;
             }
-            await sleep(500 + Math.floor(Math.random() * 500));
+            await sleep(250 + Math.floor(Math.random() * 250));
             continue;
         }
         emptyPageCount = 0;
@@ -318,10 +243,9 @@ await Actor.main(async () => {
         }
 
         if (pageBatch.length) {
-            const output = await enrichPage(pageBatch);
-            await Actor.pushData(output);
-            totalSaved += output.length;
-            log.info(`Saved ${output.length} listings | total ${totalSaved}/${resultsWanted} | page ${pageNumber}`);
+            await Actor.pushData(pageBatch);
+            totalSaved += pageBatch.length;
+            log.info(`Saved ${pageBatch.length} listings | total ${totalSaved}/${resultsWanted} | page ${pageNumber}`);
         }
 
         if (totalSaved >= resultsWanted) {
@@ -341,7 +265,7 @@ await Actor.main(async () => {
             break;
         }
 
-        await sleep(350 + Math.floor(Math.random() * 450));
+        await sleep(120 + Math.floor(Math.random() * 180));
     }
 
     if (stopReason === 'not_started') {
@@ -351,7 +275,7 @@ await Actor.main(async () => {
     }
 
     log.info(
-        `Run summary | saved=${totalSaved}/${resultsWanted} | pages=${pagesFetched} | stop_reason=${stopReason} | failed_pages=${failedPages.length} | duplicates=${duplicateCount} | filtered_out=${filteredOutCount} | invalid=${invalidCount} | details_fetched=${detailsFetched} | details_failed=${detailsFailed}`,
+        `Run summary | saved=${totalSaved}/${resultsWanted} | pages=${pagesFetched} | stop_reason=${stopReason} | failed_pages=${failedPages.length} | duplicates=${duplicateCount} | filtered_out=${filteredOutCount} | invalid=${invalidCount}`,
     );
 
     if (!totalSaved) {
@@ -368,7 +292,6 @@ await Actor.main(async () => {
                 hasStartUrl: Boolean(startUrl),
                 resultsWanted,
                 maxPages,
-                fetchDetails,
             },
             generatedAt: new Date().toISOString(),
         });
@@ -377,4 +300,6 @@ await Actor.main(async () => {
             `The run finished with partial data because page(s) ${failedPages.join(', ')} could not be fetched.`,
         );
     }
+
+    await client.close();
 });
