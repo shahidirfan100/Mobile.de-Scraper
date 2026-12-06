@@ -207,12 +207,9 @@ async function collectListings({ client, startUrl, baseUrl, proxyConfiguration, 
             if (totalSaved + pageBatch.length >= resultsWanted) break;
 
             const listingId = toListingId(item?.id);
-            if (listingId !== undefined) {
-                if (seenListingIds.has(listingId)) {
-                    duplicateCount += 1;
-                    continue;
-                }
-                seenListingIds.add(listingId);
+            if (listingId !== undefined && seenListingIds.has(listingId)) {
+                duplicateCount += 1;
+                continue;
             }
 
             const mismatchReason = getListingFilterMismatchReason(item, searchUrl);
@@ -233,6 +230,7 @@ async function collectListings({ client, startUrl, baseUrl, proxyConfiguration, 
                 invalidCount += 1;
                 continue;
             }
+            if (listingId !== undefined) seenListingIds.add(listingId);
             pageBatch.push(mapped);
         }
 
