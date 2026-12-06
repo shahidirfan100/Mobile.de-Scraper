@@ -3,6 +3,7 @@ import { Actor, log } from 'apify';
 import { collectListingsFromNodes, isValidMappedRecord, mapSearchItem } from './mapping.js';
 import { createMobileDeClient, MobileDeApiError } from './mobile-de-api.js';
 import { hasCustomProxyUrls, isProxyRequested } from './proxy-config.js';
+import { resolveRunLimits } from './run-limits.js';
 import {
     buildBaseSearchUrlCandidates,
     DEFAULT_SEARCH_URL,
@@ -11,11 +12,6 @@ import {
     withPageNumber,
 } from './search-filters.js';
 
-const MAX_RESULTS_WANTED = 2000;
-const MAX_PAGES = 50;
-const DEFAULT_MAX_PAGES = 50;
-const DEFAULT_RESULTS_WANTED = 20;
-const RESULTS_PER_PAGE = 20;
 const RUN_TIMEOUT_BUFFER_MS = 30000;
 const MAX_CONSECUTIVE_PAGE_FAILURES = 2;
 // Mobile.de rejects datacenter traffic; German residential is the working default.
@@ -40,13 +36,6 @@ const toText = (value) => {
     if (typeof value === 'string' && value.trim()) return value.trim();
     return undefined;
 };
-
-const toPositiveInt = (value, fallback) => {
-    const number = Number(value);
-    return Number.isInteger(number) && number > 0 ? number : fallback;
-};
-
-const clampInt = (value, minimum, maximum) => Math.min(Math.max(value, minimum), maximum);
 
 const toListingId = (value) => {
     const number = Number(value);
@@ -85,10 +74,7 @@ await Actor.main(async () => {
         );
     }
 
-    const resultsWanted = clampInt(toPositiveInt(input.results_wanted, DEFAULT_RESULTS_WANTED), 1, MAX_RESULTS_WANTED);
-    const configuredMaxPages = clampInt(toPositiveInt(input.max_pages, DEFAULT_MAX_PAGES), 1, MAX_PAGES);
-    const minimumPages = Math.ceil(resultsWanted / RESULTS_PER_PAGE);
-    const maxPages = Math.min(MAX_PAGES, Math.max(configuredMaxPages, minimumPages));
+    const { resultsWanted, maxPages } = resolveRunLimits(input);
 
     if (!startUrl) {
         log.info('No startUrl was supplied; using the documented default Mobile.de search.');
@@ -133,6 +119,14 @@ await Actor.main(async () => {
         minRemainingRunTimeMs: RUN_TIMEOUT_BUFFER_MS,
     });
 
+    try {
+        await collectListings({ client, startUrl, baseUrl, proxyConfiguration, resultsWanted, maxPages });
+    } finally {
+        await client.close();
+    }
+});
+
+async function collectListings({ client, startUrl, baseUrl, proxyConfiguration, resultsWanted, maxPages }) {
     let proxyLabel = 'direct';
     if (proxyConfiguration) {
         proxyLabel = 'proxy';
@@ -213,12 +207,9 @@ await Actor.main(async () => {
             if (totalSaved + pageBatch.length >= resultsWanted) break;
 
             const listingId = toListingId(item?.id);
-            if (listingId !== undefined) {
-                if (seenListingIds.has(listingId)) {
-                    duplicateCount += 1;
-                    continue;
-                }
-                seenListingIds.add(listingId);
+            if (listingId !== undefined && seenListingIds.has(listingId)) {
+                duplicateCount += 1;
+                continue;
             }
 
             const mismatchReason = getListingFilterMismatchReason(item, searchUrl);
@@ -239,6 +230,7 @@ await Actor.main(async () => {
                 invalidCount += 1;
                 continue;
             }
+            if (listingId !== undefined) seenListingIds.add(listingId);
             pageBatch.push(mapped);
         }
 
@@ -300,6 +292,4 @@ await Actor.main(async () => {
             `The run finished with partial data because page(s) ${failedPages.join(', ')} could not be fetched.`,
         );
     }
-
-    await client.close();
-});
+}
